@@ -1,0 +1,42 @@
+# Audit log: design and threat model
+
+`portfolio_core.audit` writes one JSON record per line. Each record contains:
+
+| Field | Meaning |
+|---|---|
+| `seq` | 0-based position in the log |
+| `ts` | UTC timestamp from an injectable clock |
+| `event`, `actor` | what happened and which component did it |
+| `data` | JSON details. Prompts are referenced by SHA-256, not stored. |
+| `prev_hash` | `hash` of the previous record (`000…0` for the first) |
+| `hash` | SHA-256 over the canonical JSON of every other field |
+
+`portfolio-audit verify <file>` recomputes the chain.
+
+## What it detects
+
+| Change to the file | Detected? |
+|---|---|
+| A field edited in any record | Yes |
+| A record deleted, inserted or reordered (anywhere except the end) | Yes |
+| A malformed or partially written line | Yes |
+| The newest records removed (tail truncation) | **Only with an anchor.** Pass `--expected-head <hash>` recorded earlier. |
+| The whole file rewritten with recomputed hashes | **Only with an anchor** |
+| The file deleted | No |
+
+## What it does not protect against
+
+The chain uses no secret key and no digital signature. Anyone who can write the
+file can construct a new, internally valid chain. The log is therefore
+**tamper-evident** for accidental corruption and casual edits, and for deliberate
+edits only when a head hash is stored somewhere the writer cannot change. It is
+**not tamper-proof**, and it should not be described as such.
+
+Stronger designs would add an HMAC key held by a separate service, signatures,
+or write-once storage. They are out of scope for this portfolio.
+
+## Other limitations
+
+- Single writer only. There is no file locking.
+- The writer refuses to append to a log that fails verification. It fails closed rather than extending a broken chain.
+- Timestamps come from the local clock and are not independently trusted.

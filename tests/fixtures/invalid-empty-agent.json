@@ -1,0 +1,7 @@
+{
+  "fixture_version": 1,
+  "scenario": "invalid-empty-agent",
+  "responses": {
+    "planner": []
+  }
+}

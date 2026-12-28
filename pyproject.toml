@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic-ai-engineering-portfolio"
+version = "0.1.0"
+description = "Human-directed agentic AI engineering demonstrations with deterministic mock execution."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Michael Weckle" }]
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.6,<3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/StaticRay"
+
+[project.scripts]
+portfolio-demo = "portfolio_core.demo:main"
+portfolio-audit = "portfolio_core.audit:main"
+
+[tool.setuptools.packages.find]
+where = ["projects"]
+include = ["portfolio_core*"]
+
+[tool.setuptools.package-data]
+portfolio_core = ["fixtures/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["internal"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

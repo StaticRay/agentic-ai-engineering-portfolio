@@ -1,0 +1,13 @@
+{
+  "fixture_version": 1,
+  "scenario": "foundation-demo",
+  "description": "Synthetic two-agent exchange used by the P1 foundation demo. All content is fictional.",
+  "responses": {
+    "summarizer": [
+      "{\"summary\": \"Customer reports that order A-1001 arrived with a cracked lid and asks for a replacement.\", \"topic\": \"damaged_item\"}"
+    ],
+    "reviewer": [
+      "{\"approved\": true, \"notes\": \"Summary matches the source text and invents no facts.\"}"
+    ]
+  }
+}

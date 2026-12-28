@@ -1,0 +1,14 @@
+{
+  "fixture_version": 1,
+  "scenario": "retry-scenario",
+  "description": "Synthetic: the first planner answer is malformed JSON, the second is valid.",
+  "responses": {
+    "planner": [
+      "{\"steps\": [\"write function\", ",
+      "{\"steps\": [\"write function\", \"write tests\"]}"
+    ],
+    "qa": [
+      "{\"passed\": true}"
+    ]
+  }
+}
