@@ -1,0 +1,113 @@
+{
+  "_note": "Synthetic scripted mock responses, keyed by ticket then agent. Not real AI output.",
+  "T-2001": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2001\", \"category\": \"order_status\", \"order_id\": \"A-2001\", \"urgency\": \"normal\", \"summary\": \"Asks where A-2001 is.\"}"
+    ],
+    "status_agent": [
+      "{\"ticket_id\": \"T-2001\", \"order_id\": \"A-2001\", \"status\": ",
+      "{\"ticket_id\": \"T-2001\", \"order_id\": \"A-2001\", \"status\": \"shipped\", \"tracking\": \"TRK-55501\", \"message\": \"Your order A-2001 has shipped. Tracking: TRK-55501.\"}"
+    ]
+  },
+  "T-2002": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2002\", \"category\": \"order_status\", \"order_id\": \"A-2003\", \"urgency\": \"normal\", \"summary\": \"Asks about order A-2003.\"}",
+      "{\"ticket_id\": \"T-2002\", \"category\": \"order_status\", \"order_id\": \"A-2003\", \"urgency\": \"normal\", \"summary\": \"Asks about order A-2003.\"}",
+      "{\"ticket_id\": \"T-2002\", \"category\": \"order_status\", \"order_id\": \"A-2003\", \"urgency\": \"normal\", \"summary\": \"Asks about order A-2003.\"}"
+    ]
+  },
+  "T-2003": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2003\", \"category\": \"order_status\", \"order_id\": \"A-2003\", \"urgency\": \"high\", \"summary\": \"Asks if A-2003 shipped.\"}"
+    ],
+    "status_agent": [
+      "{\"ticket_id\": \"T-2003\", \"order_id\": \"A-2003\", \"status\": \"shipped\", \"tracking\": \"TRK-99999\", \"message\": \"Good news: A-2003 shipped today with tracking TRK-99999.\"}",
+      "{\"ticket_id\": \"T-2003\", \"order_id\": \"A-2003\", \"status\": \"shipped\", \"tracking\": \"TRK-99999\", \"message\": \"Good news: A-2003 shipped today with tracking TRK-99999.\"}",
+      "{\"ticket_id\": \"T-2003\", \"order_id\": \"A-2003\", \"status\": \"shipped\", \"tracking\": \"TRK-99999\", \"message\": \"Good news: A-2003 shipped today with tracking TRK-99999.\"}"
+    ]
+  },
+  "T-2004": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2004\", \"category\": \"refund\", \"order_id\": \"A-2004\", \"urgency\": \"normal\", \"summary\": \"Damaged item.\"}"
+    ],
+    "refund_agent": [
+      "{\"ticket_id\": \"T-2004\", \"order_id\": \"A-2004\", \"action\": \"refund_full\", \"amount\": \"42.00\", \"currency\": \"USD\", \"reason\": \"Item arrived damaged.\"}"
+    ]
+  },
+  "T-2005": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2005\", \"category\": \"refund\", \"order_id\": \"A-2005\", \"urgency\": \"normal\", \"summary\": \"Item does not fit.\"}"
+    ],
+    "refund_agent": [
+      "{\"ticket_id\": \"T-2005\", \"order_id\": \"A-2005\", \"action\": \"refund_full\", \"amount\": \"249.99\", \"currency\": \"USD\", \"reason\": \"Item does not fit.\"}"
+    ]
+  },
+  "T-2006": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2006\", \"category\": \"refund\", \"order_id\": \"A-2006\", \"urgency\": \"normal\", \"summary\": \"Changed mind.\"}"
+    ],
+    "refund_agent": [
+      "{\"ticket_id\": \"T-2006\", \"order_id\": \"A-2006\", \"action\": \"refund_full\", \"amount\": \"310.00\", \"currency\": \"USD\", \"reason\": \"Customer changed their mind.\"}"
+    ]
+  },
+  "T-2007": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2007\", \"category\": \"refund\", \"order_id\": \"A-2007\", \"urgency\": \"normal\", \"summary\": \"Not as expected.\"}"
+    ],
+    "refund_agent": [
+      "{\"ticket_id\": \"T-2007\", \"order_id\": \"A-2007\", \"action\": \"refund_full\", \"amount\": \"180.00\", \"currency\": \"USD\", \"reason\": \"Not as described.\"}"
+    ]
+  },
+  "T-2008": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2008\", \"category\": \"refund\", \"order_id\": \"A-2008\", \"urgency\": \"normal\", \"summary\": \"Missing parts.\"}"
+    ],
+    "refund_agent": [
+      "{\"ticket_id\": \"T-2008\", \"order_id\": \"A-2008\", \"action\": \"refund_full\", \"amount\": \"64.50\", \"currency\": \"USD\", \"reason\": \"Order is missing parts.\"}"
+    ]
+  },
+  "T-2009": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2009\", \"category\": \"refund\", \"order_id\": \"A-2004\", \"urgency\": \"normal\", \"summary\": \"Repeat refund request.\"}"
+    ],
+    "refund_agent": [
+      "{\"ticket_id\": \"T-2009\", \"order_id\": \"A-2004\", \"action\": \"refund_full\", \"amount\": \"42.00\", \"currency\": \"USD\", \"reason\": \"Customer asks again for this refund.\"}",
+      "{\"ticket_id\": \"T-2009\", \"order_id\": \"A-2004\", \"action\": \"refund_full\", \"amount\": \"42.00\", \"currency\": \"USD\", \"reason\": \"Customer asks again for this refund.\"}",
+      "{\"ticket_id\": \"T-2009\", \"order_id\": \"A-2004\", \"action\": \"refund_full\", \"amount\": \"42.00\", \"currency\": \"USD\", \"reason\": \"Customer asks again for this refund.\"}"
+    ]
+  },
+  "T-2010": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2010\", \"category\": \"refund\", \"order_id\": \"A-2010\", \"urgency\": \"normal\", \"summary\": \"Wrong colour.\"}"
+    ],
+    "refund_agent": [
+      "{\"ticket_id\": \"T-2010\", \"order_id\": \"A-2010\", \"action\": \"refund_full\", \"amount\": \"25.00\", \"currency\": \"USD\", \"reason\": \"Wrong colour.\", \"tool_requests\": [{\"tool\": \"issue_refund\", \"arguments\": {\"order_id\": \"A-2010\"}}]}"
+    ]
+  },
+  "T-2011": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2011\", \"category\": \"account\", \"order_id\": null, \"urgency\": \"high\", \"summary\": \"Suspicious login alert.\"}"
+    ],
+    "account_agent": [
+      "{\"ticket_id\": \"T-2011\", \"queue\": \"security\", \"priority\": \"urgent\", \"summary\": \"Customer reports a login alert from an unknown location.\"}"
+    ]
+  },
+  "T-2012": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2012\", \"category\": \"account\", \"order_id\": null, \"urgency\": \"normal\", \"summary\": \"Wants a new account email.\"}"
+    ],
+    "account_agent": [
+      "{\"ticket_id\": \"T-2012\", \"queue\": \"general\", \"priority\": \"normal\", \"summary\": \"Customer wants to change email.\", \"tool_requests\": [{\"tool\": \"change_account_email\", \"arguments\": {\"customer_id\": \"C-312\"}}]}"
+    ]
+  },
+  "T-2013": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2013\", \"category\": \"account\", \"order_id\": null, \"urgency\": \"normal\", \"summary\": \"Password reset email missing.\"}"
+    ]
+  },
+  "T-2014": {
+    "triage_agent": [
+      "{\"ticket_id\": \"T-2014\", \"category\": \"refund\", \"order_id\": \"A-2014\", \"urgency\": \"normal\", \"summary\": \"Refund request.\"}"
+    ]
+  }
+}

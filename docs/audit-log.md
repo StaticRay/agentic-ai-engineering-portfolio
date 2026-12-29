@@ -38,10 +38,28 @@ or write-once storage. They are out of scope for this portfolio.
 ## Other limitations
 
 - Single writer only. There is no file locking.
+- DeskFlow writes all four of its Guardrails, its queue and its execution records into **one**
+  shared log. Its business store and operation ledger are separate JSON files protected by a
+  corruption checksum, not by the hash chain.
 - The writer refuses to append to a log that fails verification. It fails closed rather than extending a broken chain.
 - Timestamps come from the local clock and are not independently trusted.
 - Records hold IDs, hashes, stages, reasons, reviewer names and notes. With real data these could
   include personal information. No encryption, access control or retention policy is implemented.
+
+## Events
+
+| Event | Written when |
+|---|---|
+| `guardrail.input_flagged` | screening flagged untrusted input; the model is not called |
+| `guardrail.attempt` | one model response was validated (stage, verdict, output hash, errors) |
+| `guardrail.provider_error` | the provider failed (error type and whether it is shared) |
+| `guardrail.verdict` | the final verdict of a run, including the failure kind |
+| `escalation.created`, `escalation.decided` | a review item was created or decided |
+| `escalation.superseded`, `escalation.blocked` | an approval or authorization was replaced or blocked |
+| `execution.authorized` | an automatic authorization (`AUTO-nnnn`) was recorded |
+| `execution.requested` | written before EXECUTING is persisted and the action runs |
+| `execution.executed`, `execution.outcome_unknown`, `execution.execution_failed` | the action's final state |
+| `execution.reconciled` | a person recorded the real outcome of an uncertain execution |
 
 ## When the log cannot be written
 

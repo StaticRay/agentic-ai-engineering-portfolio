@@ -13,6 +13,9 @@ division of work is stated plainly so readers can judge it accurately.
 - Review each milestone's implementation report, diff and test evidence.
 - Approve or reject every commit and any publication. No commit is made without
   my explicit approval.
+- For DeskFlow (P3), for example, I chose the three workflows, one shared audit log and queue,
+  batch isolation rules, business-level duplicate protection and the acceptance criteria. The
+  implementation was AI-assisted.
 
 ## AI agent responsibilities
 

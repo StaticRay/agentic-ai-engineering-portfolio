@@ -22,14 +22,16 @@ Homepage = "https://github.com/StaticRay"
 portfolio-demo = "portfolio_core.demo:main"
 portfolio-audit = "portfolio_core.audit:main"
 guardrail = "guardrail.cli:main"
+deskflow = "deskflow.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["projects"]
-include = ["portfolio_core*", "guardrail*"]
+include = ["portfolio_core*", "guardrail*", "deskflow*"]
 
 [tool.setuptools.package-data]
 portfolio_core = ["fixtures/*.json"]
 guardrail = ["fixtures/*.json"]
+deskflow = ["data/*.json", "fixtures/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

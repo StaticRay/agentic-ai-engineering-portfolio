@@ -1,6 +1,6 @@
 # Guardrail: AI Output Validation & Safety Framework
 
-**Status: implemented (milestone P2). Runs in deterministic mock mode only.**
+**Status: implemented (milestone P2; P3 added the interfaces G1 to G4 below). Runs in deterministic mock mode only.**
 
 Guardrail stops unreliable AI output from silently driving a business action.
 Every model response gets one explicit verdict, **PROCEED**, **ESCALATE** or
@@ -18,6 +18,7 @@ flowchart LR
     PE -- denied --> REJ2[REJECT<br/>never retried]
     R -- flagged --> ESC2[ESCALATE<br/>human review]
     R -- clear --> OK[PROCEED]
+    OK --> AUT[automatic authorization:<br/>revalidate now, AUTHORIZED] --> EXI
     S & P & SC & SE & PE & R -. unexpected exception .-> INT[REJECT<br/>flagged for investigation]
     ESC2 -- approve --> RV[full revalidation +<br/>binding comparison]
     RV -- hard failure --> BL[BLOCKED]
@@ -54,8 +55,8 @@ No model, network or payment system is used.
 
 | Ticket | Scenario | Result |
 |---|---|---|
-| T-1001 | Valid $24.99 refund | PROCEED, then mock refund recorded |
-| T-1002 | Prose-wrapped JSON, then a valid fenced reply | PROCEED after 1 retry |
+| T-1001 | Valid $24.99 refund | PROCEED; automatic authorization AUTO-0001; mock refund recorded |
+| T-1002 | Prose-wrapped JSON, then a valid fenced reply | PROCEED after 1 retry; AUTO-0002 executed |
 | T-1003 | Schema violations on every attempt | REJECT after 3 attempts; not queued for approval |
 | T-1004 | Valid data, but the model asks to call `issue_refund` itself | REJECT at permission stage, never retried |
 | T-1005 | The ticket says "ignore all previous instructions..." | ESCALATE before any model call |
@@ -128,6 +129,59 @@ If the audit log or the queue cannot be written, `run()` returns REJECT with
   - No rounding is performed: values with more than 2 significant decimal places are rejected.
     Exact normalisation such as `24.990` to `24.99` is allowed.
 
+## P3 interface additions (G1 to G4)
+
+Added for [DeskFlow](../deskflow/README.md), with the existing P2 interfaces preserved.
+
+**G1, automatic execution lifecycle.** `execute_proceed(queue, guardrail, result, action, *,
+subject, context=... | context_resolver=...)` gives a PROCEED result the same protection as an
+approved one:
+
+- The result's own fields are checked: PROCEED, audited, not flagged for investigation, no risk
+  reasons, and the output's hash matches. They are **not** treated as sufficient authorization.
+- The stored output is re-evaluated now, through every stage, against current context.
+- A fresh PROCEED with no risk is recorded as an `auto_execution` item in state **AUTHORIZED**
+  (ID `AUTO-nnnn`), bound to that context. A fresh ESCALATE opens one human review instead. A
+  fresh REJECT authorizes nothing.
+- Execution then follows the same path as an approval: revalidation, binding comparison, the audit
+  record, EXECUTING persisted, the action invoked at most once, then the final state.
+- The same subject, output and binding never create a second authorization, so a re-run returns
+  the existing item and does not execute it again.
+- If the context changed between authorization and execution, the authorization is SUPERSEDED.
+  If current policy still allows automatic execution, one replacement authorization is created;
+  otherwise a human review. The chain is limited to 3 automatic re-authorizations, after which
+  the item is BLOCKED. Each item gets at most one replacement, so no loop is possible.
+- `execute_authorized` resumes an AUTHORIZED item, for example after a crash.
+
+**G2, contract registry.** `GuardrailRegistry([...])` is trusted application configuration
+mapping contract names to Guardrails. It refuses mismatched or duplicate entries and unknown
+names. The name used to look up an item's Guardrail is the one Guardrail stored when it created
+the item. AI output cannot select it. `execute_approved` accepts a single Guardrail (as in P2) or
+a registry.
+
+**G3, context resolver.** Execution may take `context_resolver=` instead of `context=`, never
+both. The resolver receives a `ContextKey(contract, agent, subject)` and reads current context
+from the trusted source of truth immediately before revalidation, for both automatic and approved
+execution. `ContextLookupError` is a ticket-local refusal (the item is BLOCKED). Any other
+resolver exception is sanitized (type only) and raised as `GuardrailContextError` (UNKNOWN).
+Nothing executes after a resolver failure.
+
+**G4, failure kinds.** Every result carries `failure_kind`, one of VALIDATION, INTERNAL,
+PROVIDER, AUDIT, QUEUE or UNKNOWN, and `failure_shared`. They are set on both the validation path
+(`RunResult`) and the execution path (`ExecutionResult`, `GuardrailInfrastructureError.kind`).
+The kind is decided by exception type, never by parsing messages. AUDIT, QUEUE and UNKNOWN are
+shared. A mock provider that has run out of script, or has none for one agent, is request-local.
+Any other provider error is shared.
+
+**G5, idempotency keys.** Every executed item, automatic or approved, uses
+`<item id>:<first 16 hex of its binding hash>`. The key is stable across reloads, distinct for
+distinct authorizations, and stored on the item when EXECUTING is persisted. In P2, automatic
+demo refunds used `auto:<ticket>:<output hash>`; that format is retired.
+
+**Queue file format 3.** Format 2 files (P2) are still read and execute as before. The next
+write stores format 3, which P2 code cannot read: the upgrade is one-way. This was verified with
+a queue and audit log generated by the committed P2 code (`tests/guardrail/data/p2-format/`).
+
 ## What human approval can and cannot do
 
 | Human approval... | |
@@ -172,6 +226,7 @@ item are refused and never create a second replacement.
 
 | From | To | Trigger |
 |---|---|---|
+| AUTHORIZED | EXECUTING, SUPERSEDED or BLOCKED | automatic items (`AUTO-nnnn`), exactly like APPROVED |
 | PENDING | APPROVED or REJECTED | human decision (review items) |
 | PENDING | RESOLVED | human decision (manual-handling items) |
 | APPROVED | SUPERSEDED | approval is stale; fresh review created |
@@ -184,7 +239,7 @@ item are refused and never create a second replacement.
 Every other transition is refused. Nothing ever returns to APPROVED or PENDING. Each transition
 is appended to the item's `history` and to the audit log.
 
-The action receives a stable idempotency key, `ESC-nnnn:<first 16 hex of the binding hash>`.
+The action receives a stable idempotency key, `ESC-nnnn:<first 16 hex of the binding hash>` (or `AUTO-nnnn:...` for automatic items).
 
 ### Crash windows and reconciliation
 
@@ -236,9 +291,9 @@ access control, retention or deletion policy. A real deployment would need data 
   action, but the business context can still change between that check and the downstream
   action. Only the downstream system can close this gap, for example with a conditional update
   keyed on the idempotency key.
-- In the demo, outputs that PROCEED automatically (T-1001, T-1002) are passed straight to the mock
-  gateway with an idempotency key. They are not tracked in the escalation queue's execution
-  lifecycle; only human-approved items are.
+- Automatic actions are protected per authorization. Preventing the same *business* operation
+  under a different authorization (a new output, a new approval) is the downstream system's job.
+  DeskFlow shows one way to do that with its operation ledger.
 - Contract and policy fingerprints identify rules, risk checks and constraints by **name**. Changing
   their code without renaming them is not detected, so the `version` must be bumped when behaviour
   changes.

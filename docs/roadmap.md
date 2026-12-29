@@ -4,8 +4,8 @@
 |---|---|---|
 | P0 | Requirements, planning, security boundaries | Complete |
 | P1 | Repository foundation: provider interface, mock provider, config, audit log, scanner, CI | Complete |
-| P2 | **Guardrail**: AI output validation and safety framework | Implemented, awaiting review |
-| P3 | **DeskFlow**: synthetic customer-support automation built on Guardrail (classify, extract, route, draft, human review, mock APIs) | Planned |
+| P2 | **Guardrail**: AI output validation and safety framework | Complete |
+| P3 | **DeskFlow**: synthetic customer-support automation built on Guardrail (classify, extract, route, draft, human review, mock APIs), plus the Guardrail interfaces it needs (automatic execution lifecycle, contract registry, context resolver, failure kinds) | Complete |
 | P4 | Recruiter-facing documentation and a case study on human-directed AI development | Planned |
 | P5 | Independent QA, security and publication-readiness review | Planned |
 | P6 | Private GitHub staging and the first remote CI run, only with explicit authorization | Planned |

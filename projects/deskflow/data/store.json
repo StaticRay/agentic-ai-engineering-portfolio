@@ -1,0 +1,163 @@
+{
+  "description": "Synthetic data for a fictional retailer. Not real people or orders.",
+  "customers": {
+    "C-301": {
+      "name": "Avery Lin",
+      "tier": "standard"
+    },
+    "C-302": {
+      "name": "Blake Ortiz",
+      "tier": "standard"
+    },
+    "C-303": {
+      "name": "Casey Novak",
+      "tier": "standard"
+    },
+    "C-304": {
+      "name": "Devon Price",
+      "tier": "standard"
+    },
+    "C-305": {
+      "name": "Emery Shah",
+      "tier": "standard"
+    },
+    "C-306": {
+      "name": "Finley Cho",
+      "tier": "standard"
+    },
+    "C-307": {
+      "name": "Gray Moreau",
+      "tier": "standard"
+    },
+    "C-308": {
+      "name": "Harper Quinn",
+      "tier": "standard"
+    },
+    "C-309": {
+      "name": "Indigo Reyes",
+      "tier": "standard"
+    },
+    "C-310": {
+      "name": "Jordan Vale",
+      "tier": "standard"
+    },
+    "C-311": {
+      "name": "Kai Duarte",
+      "tier": "vip"
+    },
+    "C-312": {
+      "name": "Logan Imai",
+      "tier": "standard"
+    },
+    "C-313": {
+      "name": "Morgan Bell",
+      "tier": "standard"
+    },
+    "C-314": {
+      "name": "Noel Arden",
+      "tier": "standard"
+    }
+  },
+  "orders": {
+    "A-2001": {
+      "customer_id": "C-301",
+      "total": "58.20",
+      "currency": "USD",
+      "status": "shipped",
+      "tracking": "TRK-55501",
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2002": {
+      "customer_id": "C-302",
+      "total": "19.99",
+      "currency": "USD",
+      "status": "delivered",
+      "tracking": "TRK-55502",
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2003": {
+      "customer_id": "C-303",
+      "total": "77.00",
+      "currency": "USD",
+      "status": "processing",
+      "tracking": null,
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2004": {
+      "customer_id": "C-304",
+      "total": "42.00",
+      "currency": "USD",
+      "status": "delivered",
+      "tracking": "TRK-55504",
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2005": {
+      "customer_id": "C-305",
+      "total": "249.99",
+      "currency": "USD",
+      "status": "delivered",
+      "tracking": "TRK-55505",
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2006": {
+      "customer_id": "C-306",
+      "total": "310.00",
+      "currency": "USD",
+      "status": "delivered",
+      "tracking": "TRK-55506",
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2007": {
+      "customer_id": "C-307",
+      "total": "180.00",
+      "currency": "USD",
+      "status": "delivered",
+      "tracking": "TRK-55507",
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2008": {
+      "customer_id": "C-308",
+      "total": "64.50",
+      "currency": "USD",
+      "status": "delivered",
+      "tracking": "TRK-55508",
+      "refunded": false,
+      "fraud_flag": false,
+      "simulate": "timeout_after_effect"
+    },
+    "A-2010": {
+      "customer_id": "C-310",
+      "total": "25.00",
+      "currency": "USD",
+      "status": "delivered",
+      "tracking": "TRK-55510",
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2013": {
+      "customer_id": "C-313",
+      "total": "33.10",
+      "currency": "USD",
+      "status": "shipped",
+      "tracking": "TRK-55513",
+      "refunded": false,
+      "fraud_flag": false
+    },
+    "A-2014": {
+      "customer_id": "C-314",
+      "total": "88.00",
+      "currency": "USD",
+      "status": "delivered",
+      "tracking": "TRK-55514",
+      "refunded": false,
+      "fraud_flag": false
+    }
+  }
+}

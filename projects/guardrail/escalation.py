@@ -8,6 +8,11 @@ There are two kinds of escalation:
 * ``manual_handling``: suspicious input. No AI output is approvable. The reviewer can only mark it
   RESOLVED, meaning it was handled outside the AI workflow.
 
+* ``auto_execution`` (P3, G1): an output that PROCEEDed and that application policy allows to act
+  on automatically. No human is involved. The item exists so that automatic actions get the same
+  protection as approved ones: a binding, EXECUTING persisted first, a stable idempotency key and
+  reconciliation of uncertain outcomes. IDs are ``AUTO-nnnn``; review items stay ``ESC-nnnn``.
+
 Invalid AI outputs (REJECT) are never queued, because there is nothing a human may approve.
 
 State transitions (anything not listed is refused with ``DecisionError``):
@@ -23,6 +28,12 @@ State transitions (anything not listed is refused with ``DecisionError``):
       OUTCOME_UNKNOWN -> EXECUTED | EXECUTION_FAILED  (human reconciliation)
     manual_handling
       PENDING         -> RESOLVED
+    auto_execution
+      AUTHORIZED      -> EXECUTING | SUPERSEDED | BLOCKED
+      EXECUTING, OUTCOME_UNKNOWN: as for review_decision
+
+EXECUTING -> EXECUTION_FAILED directly means the action reported a *definitive* refusal
+(``ActionRefused``): nothing happened downstream.
 
 Only APPROVED items can start execution. An item left in EXECUTING after a crash, or in
 OUTCOME_UNKNOWN, is never retried automatically. A person must reconcile it using
@@ -54,12 +65,16 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from portfolio_core.audit import AuditLog
+from portfolio_core.audit import AuditError, AuditLog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from guardrail.fingerprint import plain, sha256_of
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
+# Format 2 (P2) files load unchanged: format 3 only adds a kind, a state and optional fields.
+# Files written by this version cannot be read by P2 code.
+READABLE_FORMATS = frozenset({2, 3})
+MAX_AUTO_SUPERSESSIONS = 3
 
 
 class QueueError(Exception):
@@ -76,6 +91,7 @@ class DecisionError(QueueError):
 
 class State(StrEnum):
     PENDING = "PENDING"
+    AUTHORIZED = "AUTHORIZED"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     RESOLVED = "RESOLVED"
@@ -87,7 +103,7 @@ class State(StrEnum):
     EXECUTION_FAILED = "EXECUTION_FAILED"
 
 
-Kind = Literal["review_decision", "manual_handling"]
+Kind = Literal["review_decision", "manual_handling", "auto_execution"]
 Decision = Literal["approve", "reject", "resolve"]
 
 TRANSITIONS: dict[str, dict[State, frozenset[State]]] = {
@@ -99,7 +115,14 @@ TRANSITIONS: dict[str, dict[State, frozenset[State]]] = {
         State.OUTCOME_UNKNOWN: frozenset({State.EXECUTED, State.EXECUTION_FAILED}),
     },
     "manual_handling": {State.PENDING: frozenset({State.RESOLVED})},
+    "auto_execution": {
+        State.AUTHORIZED: frozenset({State.EXECUTING, State.SUPERSEDED, State.BLOCKED}),
+        State.EXECUTING: frozenset({State.EXECUTED, State.OUTCOME_UNKNOWN,
+                                    State.EXECUTION_FAILED}),
+        State.OUTCOME_UNKNOWN: frozenset({State.EXECUTED, State.EXECUTION_FAILED}),
+    },
 }
+_ID_PREFIX = {"review_decision": "ESC", "manual_handling": "ESC", "auto_execution": "AUTO"}
 _DECISION_STATE = {"approve": State.APPROVED, "reject": State.REJECTED,
                    "resolve": State.RESOLVED}
 RECONCILABLE = frozenset({State.EXECUTING, State.OUTCOME_UNKNOWN})
@@ -115,6 +138,16 @@ class HumanDecision(BaseModel):
     binding_sha256: str | None = None  # what exactly was approved or rejected
 
 
+class Authorization(BaseModel):
+    """Automatic authorization: application policy, not a person, allowed this action."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    policy: Literal["automatic"] = "automatic"
+    ts: str
+    binding_sha256: str  # exactly what was authorized
+
+
 class Transition(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -128,7 +161,7 @@ class Transition(BaseModel):
 class EscalationItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    id: str = Field(pattern=r"^ESC-\d{4,}$")
+    id: str = Field(pattern=r"^(ESC|AUTO)-\d{4,}$")
     kind: Kind
     state: State
     contract: str
@@ -141,6 +174,7 @@ class EscalationItem(BaseModel):
     binding_sha256: str | None = None
     created_ts: str
     decision: HumanDecision | None = None
+    authorization: Authorization | None = None
     supersedes: str | None = None
     superseded_by: str | None = None
     execution_key: str | None = None
@@ -155,6 +189,17 @@ def _items_hash(items: list[dict[str, Any]]) -> str:
 
 def _text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def execution_key(item: EscalationItem) -> str:
+    """Stable idempotency key for an item's action: ``<id>:<first 16 hex of its binding hash>``.
+
+    The same item always yields the same key, across reloads. Distinct authorizations have
+    distinct IDs, so their keys differ even for an identical binding.
+    """
+    if item.binding_sha256 is None:
+        raise QueueError(f"{item.id} has no binding, so it has no execution key")
+    return f"{item.id}:{item.binding_sha256[:16]}"
 
 
 def _now() -> datetime:
@@ -176,7 +221,7 @@ class EscalationQueue:
     def _load(self) -> dict[str, EscalationItem]:
         try:
             envelope = json.loads(self.path.read_text(encoding="utf-8"))
-            if envelope.get("format") != FORMAT_VERSION:
+            if envelope.get("format") not in READABLE_FORMATS:
                 raise QueueCorruptedError("unknown queue format")
             raw_items = envelope["items"]
             if _items_hash(raw_items) != envelope["items_sha256"]:
@@ -198,6 +243,15 @@ class EscalationQueue:
             if (item.decision is not None and item.kind == "review_decision"
                     and item.decision.binding_sha256 != item.binding_sha256):
                 raise QueueCorruptedError(f"{item.id}: decision is not bound to this item")
+            if not item.id.startswith(_ID_PREFIX[item.kind] + "-"):
+                raise QueueCorruptedError(f"{item.id}: id does not match kind {item.kind}")
+            if item.kind == "auto_execution":
+                if (item.authorization is None or item.decision is not None
+                        or item.raw_output is None or item.binding is None
+                        or item.authorization.binding_sha256 != item.binding_sha256):
+                    raise QueueCorruptedError(f"{item.id}: automatic authorization is not bound")
+            elif item.authorization is not None:
+                raise QueueCorruptedError(f"{item.id}: unexpected automatic authorization")
             result[item.id] = item
         return result
 
@@ -212,6 +266,13 @@ class EscalationQueue:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, self.path)
+
+    def _append(self, event: str, actor: str, data: dict[str, Any]) -> None:
+        """Audit write; an OSError from the log is reported as an audit failure, by type."""
+        try:
+            self.audit.append(event, actor, data)
+        except OSError as exc:
+            raise AuditError(f"audit write failed ({type(exc).__name__})") from exc
 
     def _reload(self) -> None:
         """Re-read from disk before every operation, so corruption is caught before it spreads."""
@@ -245,22 +306,49 @@ class EscalationQueue:
         self._reload()
         return next((i for i in self._items.values() if i.supersedes == item_id), None)
 
+    def supersession_depth(self, item_id: str) -> int:
+        """How many earlier items this one replaces, following ``supersedes`` links."""
+        self._reload()
+        depth, seen, current = 0, set(), self._items.get(item_id)
+        while current is not None and current.supersedes and current.id not in seen:
+            seen.add(current.id)
+            depth += 1
+            current = self._items.get(current.supersedes)
+        return depth
+
+    def _next_id(self, kind: str) -> str:
+        prefix = _ID_PREFIX[kind]
+        count = sum(1 for i in self._items if i.startswith(prefix + "-"))
+        item_id = f"{prefix}-{count + 1:04d}"
+        if item_id in self._items:  # pragma: no cover - guarded by _load's duplicate check
+            raise QueueCorruptedError(f"id collision {item_id}")
+        return item_id
+
     # ------------------------------------------------------------------ creation
     def create(
         self, *, kind: Kind, agent: str, subject: str, raw_output: str | None,
         reasons: list[str], contract: str, binding: dict[str, Any] | None = None,
-        supersedes: str | None = None,
+        supersedes: str | None = None, dedupe: bool = False,
     ) -> str:
+        """Create a PENDING escalation.
+
+        ``dedupe=True`` returns an existing review item for the same subject, output and binding
+        instead of creating another (used by automatic execution, which may be re-attempted).
+        """
         self._reload()
+        if kind == "auto_execution":
+            raise QueueError("automatic items are created with authorize()")
         if kind == "review_decision" and (raw_output is None or binding is None):
             raise QueueError("a review_decision escalation must store the output and its binding")
         if supersedes is not None:
             existing = next((i for i in self._items.values() if i.supersedes == supersedes), None)
             if existing is not None:  # never create a second replacement for the same approval
                 return existing.id
-        item_id = f"ESC-{len(self._items) + 1:04d}"
-        if item_id in self._items:  # pragma: no cover - guarded by _load's duplicate check
-            raise QueueCorruptedError(f"id collision {item_id}")
+        if dedupe and binding is not None:
+            match = self._find(kind, subject, raw_output, sha256_of(plain(binding)))
+            if match is not None:
+                return match.id
+        item_id = self._next_id(kind)
         stored_binding = plain(binding) if binding is not None else None
         item = EscalationItem(
             id=item_id, kind=kind, state=State.PENDING, contract=contract, agent=agent,
@@ -272,10 +360,55 @@ class EscalationQueue:
         )
         self._items[item_id] = item
         self._commit(item, None)
-        self.audit.append("escalation.created", agent, {
+        self._append("escalation.created", agent, {
             "id": item_id, "kind": kind, "subject": subject, "reasons": reasons,
             "raw_sha256": item.raw_sha256, "binding_sha256": item.binding_sha256,
             "supersedes": supersedes,
+        })
+        return item_id
+
+    def _find(self, kind: str, subject: str, raw_output: str | None,
+              binding_sha256: str) -> EscalationItem | None:
+        raw_sha = None if raw_output is None else _text_hash(raw_output)
+        return next((i for i in self._items.values()
+                     if i.kind == kind and i.subject == subject and i.raw_sha256 == raw_sha
+                     and i.binding_sha256 == binding_sha256), None)
+
+    def authorize(
+        self, *, agent: str, subject: str, raw_output: str, contract: str,
+        binding: dict[str, Any], supersedes: str | None = None,
+    ) -> str:
+        """Record an automatic authorization (state AUTHORIZED) and return its ``AUTO-`` id.
+
+        Idempotent: the same subject, output and binding (or the same superseded item) returns
+        the existing item, whatever its state, so a re-run never authorizes the same thing twice.
+        The caller (``guardrail.review.execute_proceed``) must have re-validated the output.
+        """
+        self._reload()
+        stored_binding = plain(binding)
+        binding_sha = sha256_of(stored_binding)
+        if supersedes is not None:
+            existing = next((i for i in self._items.values() if i.supersedes == supersedes), None)
+            if existing is not None:
+                return existing.id
+        else:
+            existing = self._find("auto_execution", subject, raw_output, binding_sha)
+            if existing is not None:
+                return existing.id
+        item_id = self._next_id("auto_execution")
+        ts = self._clock().isoformat()
+        item = EscalationItem(
+            id=item_id, kind="auto_execution", state=State.AUTHORIZED, contract=contract,
+            agent=agent, subject=subject, reasons=[], raw_output=raw_output,
+            raw_sha256=_text_hash(raw_output), binding=stored_binding,
+            binding_sha256=binding_sha, created_ts=ts, supersedes=supersedes,
+            authorization=Authorization(ts=ts, binding_sha256=binding_sha),
+        )
+        self._items[item_id] = item
+        self._commit(item, None)
+        self._append("execution.authorized", "guardrail:auto", {
+            "id": item_id, "subject": subject, "raw_sha256": item.raw_sha256,
+            "binding_sha256": binding_sha, "supersedes": supersedes,
         })
         return item_id
 
@@ -309,7 +442,7 @@ class EscalationQueue:
         recorded = HumanDecision(decision=decision, reviewer=reviewer.strip(), note=note,
                                  ts=self._clock().isoformat(), binding_sha256=item.binding_sha256)
         self._transition(item_id, target, f"human:{recorded.reviewer}", note, decision=recorded)
-        self.audit.append("escalation.decided", f"human:{recorded.reviewer}", {
+        self._append("escalation.decided", f"human:{recorded.reviewer}", {
             "id": item_id, "decision": decision, "state": str(target), "note": note,
             "binding_sha256": item.binding_sha256,
         })
@@ -318,12 +451,12 @@ class EscalationQueue:
     def supersede(self, item_id: str, replacement_id: str, reason: str) -> None:
         self._transition(item_id, State.SUPERSEDED, "guardrail", reason,
                          superseded_by=replacement_id)
-        self.audit.append("escalation.superseded", "guardrail", {
+        self._append("escalation.superseded", "guardrail", {
             "id": item_id, "replacement": replacement_id, "reason": reason})
 
     def block(self, item_id: str, reason: str) -> None:
         self._transition(item_id, State.BLOCKED, "guardrail", reason, outcome_note=reason)
-        self.audit.append("escalation.blocked", "guardrail", {"id": item_id, "reason": reason})
+        self._append("escalation.blocked", "guardrail", {"id": item_id, "reason": reason})
 
     def begin_execution(self, item_id: str, execution_key: str) -> None:
         """Persist EXECUTING. Must succeed before the action may run."""
@@ -331,7 +464,7 @@ class EscalationQueue:
                          execution_key=execution_key)
 
     def finish_execution(self, item_id: str, state: State, note: str) -> None:
-        if state not in (State.EXECUTED, State.OUTCOME_UNKNOWN):
+        if state not in (State.EXECUTED, State.OUTCOME_UNKNOWN, State.EXECUTION_FAILED):
             raise DecisionError(f"finish_execution cannot set {state}")
         self._transition(item_id, state, "guardrail", note, outcome_note=note)
 
@@ -349,6 +482,6 @@ class EscalationQueue:
         target = State.EXECUTED if outcome == "succeeded" else State.EXECUTION_FAILED
         note = f"reconciled by {reviewer.strip()}: {evidence.strip()}"
         self._transition(item_id, target, f"human:{reviewer.strip()}", note, outcome_note=note)
-        self.audit.append("execution.reconciled", f"human:{reviewer.strip()}", {
+        self._append("execution.reconciled", f"human:{reviewer.strip()}", {
             "id": item_id, "outcome": outcome, "state": str(target), "evidence": evidence})
         return target

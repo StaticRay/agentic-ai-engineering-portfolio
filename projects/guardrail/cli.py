@@ -35,7 +35,12 @@ from guardrail.refund_demo import (
     RefundContext,
     build_prompt,
 )
-from guardrail.review import execute_approved
+from guardrail.review import (
+    ContextKey,
+    execute_approved,
+    execute_authorized,
+    execute_proceed,
+)
 
 BANNER = "MODE: MOCK (scripted fixture responses; no LLM, no network, no real payments)"
 FIXED_TIME = datetime(2026, 1, 1, tzinfo=UTC)
@@ -62,6 +67,11 @@ def _context_for(subject: str) -> RefundContext:
     return RefundContext(scenario.ticket_id, ORDERS[scenario.order_id])
 
 
+def _resolve_context(key: ContextKey) -> RefundContext:
+    """G3: current context from the (static, synthetic) source of truth, read at execution."""
+    return _context_for(key.subject)
+
+
 def _yn(flag: bool) -> str:
     return "yes" if flag else "no"
 
@@ -79,8 +89,10 @@ def run_demo(ws: Workspace, scripted_reviews: bool, out: Out = print) -> int:
         outcome = result.outcome
         executed = ""
         if result.verdict is Verdict.PROCEED and outcome and outcome.value is not None:
-            key = f"auto:{sc.ticket_id}:{outcome.output_sha256[:16]}"
-            executed = ws.gateway.issue(outcome.value, key)
+            # G1: automatic actions get the same lifecycle protection as approved ones.
+            res = execute_proceed(ws.queue, ws.guardrail, result, ws.gateway.issue,
+                                  subject=sc.ticket_id, context_resolver=_resolve_context)
+            executed = f"{res.item_id} {res.state}: {res.detail}" if res.executed else ""
         stage = outcome.stage if outcome else ("input" if result.input_flags else "provider")
         rows.append((sc, result, stage, executed))
         out(f"[{sc.ticket_id}] {sc.title}")
@@ -142,8 +154,8 @@ def _scripted_reviews(ws: Workspace, rows, out: Out) -> dict[str, str]:
     manual_id = by_ticket["T-1005"].escalation_id
 
     ws.queue.decide(approve_id, "approve", SCRIPTED_REVIEWER, "Return confirmed by warehouse.")
-    res = execute_approved(ws.queue, ws.guardrail, approve_id, _context_for("T-1006"),
-                           ws.gateway.issue)
+    res = execute_approved(ws.queue, ws.guardrail, approve_id, action=ws.gateway.issue,
+                           context_resolver=_resolve_context)
     out(f"    {approve_id} (T-1006): approved -> full revalidation -> {res.state}: {res.detail}")
     decisions[approve_id] = "approved" if res.executed else str(res.state).lower()
 
@@ -158,8 +170,8 @@ def _scripted_reviews(ws: Workspace, rows, out: Out) -> dict[str, str]:
         (f"decide {reject_id} a second time",
          lambda: ws.queue.decide(reject_id, "approve", SCRIPTED_REVIEWER)),
         (f"execute {approve_id} a second time",
-         lambda: execute_approved(ws.queue, ws.guardrail, approve_id, _context_for("T-1006"),
-                                  ws.gateway.issue)),
+         lambda: execute_approved(ws.queue, ws.guardrail, approve_id, action=ws.gateway.issue,
+                                  context_resolver=_resolve_context)),
     ):
         try:
             call()
@@ -189,8 +201,9 @@ def cmd_review(ws: Workspace, args, out: Out) -> int:
     if args.action == "list":
         for item in ws.queue.list():
             link = f" (replaces {item.supersedes})" if item.supersedes else ""
-            out(f"{item.id}  {item.state:16} {item.kind:16} {item.subject}  "
-                f"{item.reasons[0][:50]}{link}")
+            note = item.reasons[0] if item.reasons else "automatic: no human review needed"
+            out(f"{item.id:9} {item.state:16} {item.kind:16} {item.subject}  "
+                f"{note[:50]}{link}")
         return 0
     if args.action == "show":
         item = ws.queue.get(args.id)
@@ -202,8 +215,9 @@ def cmd_review(ws: Workspace, args, out: Out) -> int:
         return 0
     if args.action == "execute":
         item = ws.queue.get(args.id)
-        res = execute_approved(ws.queue, ws.guardrail, args.id, _context_for(item.subject),
-                               ws.gateway.issue)
+        run = execute_authorized if item.kind == "auto_execution" else execute_approved
+        res = run(ws.queue, ws.guardrail, args.id, action=ws.gateway.issue,
+                  context_resolver=_resolve_context)
         out(f"{res.state}: {res.detail}")
         if res.replacement_id:
             out(f"fresh review created: {res.replacement_id}")

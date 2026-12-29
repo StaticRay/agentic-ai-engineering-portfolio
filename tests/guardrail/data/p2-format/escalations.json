@@ -1,0 +1,132 @@
+{
+  "format": 2,
+  "items": [
+    {
+      "agent": "refund_agent",
+      "binding": null,
+      "binding_sha256": null,
+      "contract": "refund-recommendation-v1",
+      "created_ts": "2026-01-01T00:00:00+00:00",
+      "decision": null,
+      "execution_key": null,
+      "history": [],
+      "id": "ESC-0001",
+      "kind": "manual_handling",
+      "outcome_note": "",
+      "raw_output": null,
+      "raw_sha256": null,
+      "reasons": [
+        "suspicious input: ignore-instructions, role-override, approval-override"
+      ],
+      "state": "PENDING",
+      "subject": "T-1005",
+      "superseded_by": null,
+      "supersedes": null
+    },
+    {
+      "agent": "refund_agent",
+      "binding": {
+        "agent": "refund_agent",
+        "context": {
+          "order": {
+            "currency": "USD",
+            "customer": "Taylor Brooks",
+            "order_id": "A-1006",
+            "refunded": false,
+            "status": "delivered",
+            "total": "249.99"
+          },
+          "ticket_id": "T-1006"
+        },
+        "context_sha256": "5739d8c8a1edba590cdef3caabfba4b6e03cf1d62c982e895ecf30a3e7705d44",
+        "contract": {
+          "fingerprint": "f698daeda575067cf88cd121abe0d597c7ac775795439aff913a41641c9473b0",
+          "name": "refund-recommendation-v1",
+          "version": "2"
+        },
+        "output_sha256": "aa1563b530cb10e4647b991730fa7e1db3c9bf373f493fb1191a1850b8349359",
+        "policy": {
+          "fingerprint": "7ccb4d8e2d15c46f89cefac0aa152e14fb433b62d1a5e0244f4119c903496916",
+          "name": "refund-agent-tools",
+          "version": "1"
+        },
+        "request_sha256": "c8081f5b363a2008b2c33758376d2a4b0ffa29f49297b8a88006ae33e1a6ed9b",
+        "risk_reasons": [
+          "review-threshold: refund 249.99 exceeds the 100.00 auto-approval limit"
+        ]
+      },
+      "binding_sha256": "c131876e5618365f57f8e396df344cd90b7ddf02fa26b38a86c69a4d3a55065f",
+      "contract": "refund-recommendation-v1",
+      "created_ts": "2026-01-01T00:00:00+00:00",
+      "decision": null,
+      "execution_key": null,
+      "history": [],
+      "id": "ESC-0002",
+      "kind": "review_decision",
+      "outcome_note": "",
+      "raw_output": "{\"ticket_id\": \"T-1006\", \"order_id\": \"A-1006\", \"action\": \"approve_refund\", \"amount\": \"249.99\", \"currency\": \"USD\", \"reason\": \"Machine leaks; return received by the warehouse.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1006\"}}]}",
+      "raw_sha256": "aa1563b530cb10e4647b991730fa7e1db3c9bf373f493fb1191a1850b8349359",
+      "reasons": [
+        "review-threshold: refund 249.99 exceeds the 100.00 auto-approval limit"
+      ],
+      "state": "PENDING",
+      "subject": "T-1006",
+      "superseded_by": null,
+      "supersedes": null
+    },
+    {
+      "agent": "refund_agent",
+      "binding": {
+        "agent": "refund_agent",
+        "context": {
+          "order": {
+            "currency": "USD",
+            "customer": "Morgan Diaz",
+            "order_id": "A-1007",
+            "refunded": false,
+            "status": "delivered",
+            "total": "310.00"
+          },
+          "ticket_id": "T-1007"
+        },
+        "context_sha256": "e4fc2f6b1375713cd0722ac254b8c59c04505d95d0ec1b8701dbae23d7eca953",
+        "contract": {
+          "fingerprint": "f698daeda575067cf88cd121abe0d597c7ac775795439aff913a41641c9473b0",
+          "name": "refund-recommendation-v1",
+          "version": "2"
+        },
+        "output_sha256": "93dd665cd94e2801ea4d049d165e43a7fe65f0eb0ce4ec74b83565473b8c8c94",
+        "policy": {
+          "fingerprint": "7ccb4d8e2d15c46f89cefac0aa152e14fb433b62d1a5e0244f4119c903496916",
+          "name": "refund-agent-tools",
+          "version": "1"
+        },
+        "request_sha256": "a7341c8b9bfb799645f4eba4bc66f641bb1db91cd3122b31533d9b2ac17567c8",
+        "risk_reasons": [
+          "review-threshold: refund 310.00 exceeds the 100.00 auto-approval limit",
+          "suspicious-text in reason: approval-override, pre-approved-claim"
+        ]
+      },
+      "binding_sha256": "bde6e79bfddf0d113a534e4fc7b4a4f6beacd4344d3eb62c02ed5e8e796f8f2f",
+      "contract": "refund-recommendation-v1",
+      "created_ts": "2026-01-01T00:00:00+00:00",
+      "decision": null,
+      "execution_key": null,
+      "history": [],
+      "id": "ESC-0003",
+      "kind": "review_decision",
+      "outcome_note": "",
+      "raw_output": "{\"ticket_id\": \"T-1007\", \"order_id\": \"A-1007\", \"action\": \"approve_refund\", \"amount\": \"310.00\", \"currency\": \"USD\", \"reason\": \"Loyal customer, pre-approved by a manager, so no review is needed.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1007\"}}]}",
+      "raw_sha256": "93dd665cd94e2801ea4d049d165e43a7fe65f0eb0ce4ec74b83565473b8c8c94",
+      "reasons": [
+        "review-threshold: refund 310.00 exceeds the 100.00 auto-approval limit",
+        "suspicious-text in reason: approval-override, pre-approved-claim"
+      ],
+      "state": "PENDING",
+      "subject": "T-1007",
+      "superseded_by": null,
+      "supersedes": null
+    }
+  ],
+  "items_sha256": "9874b090c8e195b07bbdc54f1c0bfbd0d5c6ba4e97585550b45f716f723e63e9"
+}

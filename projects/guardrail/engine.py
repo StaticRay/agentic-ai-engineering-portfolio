@@ -23,6 +23,12 @@ approval: an invalid output is not something a human may approve.
 
 If writing the audit log or the escalation queue fails, ``run`` returns REJECT with
 ``infrastructure_error`` set and ``audited=False``. No PROCEED is returned without its audit record.
+
+Failure classification (P3, G4): every non-successful ``RunResult`` carries a ``failure_kind``
+(VALIDATION, INTERNAL, PROVIDER, AUDIT, QUEUE or UNKNOWN), set from the exception *type* at the
+point where it was caught, never by parsing messages. ``failure_shared`` says whether the failure
+can affect other work (audit, queue, unknown, or a provider failure that is not a per-request
+script problem). Batch callers must stop on shared failures.
 """
 
 from __future__ import annotations
@@ -34,10 +40,17 @@ from enum import StrEnum
 from typing import Any
 
 from portfolio_core.audit import AuditError, AuditLog
-from portfolio_core.llm import LLMClient, LLMRequest, ProviderError
+from portfolio_core.llm import (
+    FixtureExhaustedError,
+    FixtureNotFoundError,
+    LLMClient,
+    LLMRequest,
+    ProviderError,
+)
 from pydantic import ValidationError
 
 from guardrail.contracts import GuardedOutput, OutputContract
+from guardrail.escalation import QueueError
 from guardrail.fingerprint import sha256_of
 from guardrail.parsing import ParseError, parse_json_object
 from guardrail.policy import PolicyDecision, ToolPolicy
@@ -66,8 +79,39 @@ class Stage(StrEnum):
 RETRYABLE_STAGES = frozenset({Stage.SIZE, Stage.PARSE, Stage.SCHEMA, Stage.SEMANTIC})
 
 
+class FailureKind(StrEnum):
+    VALIDATION = "VALIDATION"  # the AI output failed a check (ticket-local)
+    INTERNAL = "INTERNAL"  # a validation stage raised unexpectedly (ticket-local, investigate)
+    PROVIDER = "PROVIDER"  # the model call failed
+    AUDIT = "AUDIT"  # the audit log could not be written (shared)
+    QUEUE = "QUEUE"  # the escalation/execution queue failed (shared)
+    UNKNOWN = "UNKNOWN"  # anything unclassified (treated as shared: fail closed)
+
+
+SHARED_FAILURES = frozenset({FailureKind.AUDIT, FailureKind.QUEUE, FailureKind.UNKNOWN})
+# Mock-provider errors that concern only the scripted responses for one request.
+REQUEST_LOCAL_PROVIDER_ERRORS: tuple[type[ProviderError], ...] = (
+    FixtureExhaustedError, FixtureNotFoundError)
+
+
 class GuardrailInfrastructureError(Exception):
-    """Audit or persistence failed. Nothing may proceed."""
+    """Audit, persistence or another shared dependency failed. Nothing may proceed."""
+
+    kind: FailureKind = FailureKind.UNKNOWN
+
+
+class GuardrailAuditError(GuardrailInfrastructureError):
+    kind = FailureKind.AUDIT
+
+
+class GuardrailQueueError(GuardrailInfrastructureError):
+    kind = FailureKind.QUEUE
+
+
+class GuardrailContextError(GuardrailInfrastructureError):
+    """The context source failed in a way that is not a ticket-local lookup miss."""
+
+    kind = FailureKind.UNKNOWN
 
 
 class _StageError(Exception):
@@ -130,10 +174,21 @@ class RunResult:
     infrastructure_error: str | None = None
     audited: bool = True
     retries_exhausted: bool = False
+    failure_kind: FailureKind | None = None
+    failure_shared: bool = False
+    raw_output: str | None = None  # the final response text that was evaluated
+    request_sha256: str | None = None  # hash of the request that produced it
+    agent: str | None = None
 
     @property
     def needs_investigation(self) -> bool:
         return self.internal_error or self.infrastructure_error is not None
+
+
+def _kind_of(outcome: ValidationOutcome) -> FailureKind | None:
+    if outcome.verdict is not Verdict.REJECT:
+        return None
+    return FailureKind.INTERNAL if outcome.internal_error else FailureKind.VALIDATION
 
 
 def _schema_errors(exc: ValidationError) -> tuple[str, ...]:
@@ -269,21 +324,30 @@ class Guardrail:
         """
         try:
             return self._run(client, request, context, untrusted_input, subject)
-        except (AuditError, OSError, GuardrailInfrastructureError) as exc:
-            # The audit trail is unavailable or incomplete, so the result says so.
+        except (AuditError, QueueError, OSError, GuardrailInfrastructureError) as exc:
+            # The audit trail or queue is unavailable or incomplete, so the result says so.
+            if isinstance(exc, GuardrailInfrastructureError):
+                kind = exc.kind
+            elif isinstance(exc, AuditError):
+                kind = FailureKind.AUDIT
+            else:  # QueueError / OSError: _log converts audit OSErrors, so these are the queue
+                kind = FailureKind.QUEUE
             return RunResult(Verdict.REJECT, None, 0, False, internal_error=True,
                              infrastructure_error=f"{type(exc).__name__}: {str(exc)[:200]}",
-                             audited=False)
+                             audited=False, failure_kind=kind, failure_shared=True,
+                             agent=request.agent)
         except Exception as exc:  # noqa: BLE001 - e.g. a context_view that cannot read context
-            # Sanitized: the exception type only, never its message.
+            # Sanitized: the exception type only, never its message. Unclassified: shared.
             audited = True
             try:
                 self._log("guardrail.verdict", request.agent, subject=subject, verdict="REJECT",
-                          stage="internal", internal_error=True, error_type=type(exc).__name__)
-            except (AuditError, OSError):
+                          stage="internal", internal_error=True, error_type=type(exc).__name__,
+                          failure_kind=FailureKind.UNKNOWN)
+            except (AuditError, OSError, GuardrailInfrastructureError):
                 audited = False
             return RunResult(Verdict.REJECT, None, 0, False, internal_error=True,
-                             audited=audited)
+                             audited=audited, failure_kind=FailureKind.UNKNOWN,
+                             failure_shared=True, agent=request.agent)
 
     def _run(self, client, request, context, untrusted_input, subject) -> RunResult:
         agent = request.agent
@@ -296,7 +360,7 @@ class Guardrail:
             )
             self._log("guardrail.verdict", agent, subject=subject, verdict="ESCALATE",
                       stage=Stage.INPUT, attempts=0, model_called=False, escalation_id=esc)
-            return RunResult(Verdict.ESCALATE, None, 0, False, esc, flags)
+            return RunResult(Verdict.ESCALATE, None, 0, False, esc, flags, agent=agent)
 
         history: list[ValidationOutcome] = []
         current = request
@@ -304,12 +368,16 @@ class Guardrail:
             try:
                 response = client.complete(current)
             except ProviderError as exc:
+                shared = not isinstance(exc, REQUEST_LOCAL_PROVIDER_ERRORS)
                 self._log("guardrail.provider_error", agent, subject=subject, attempt=attempt,
-                          error=type(exc).__name__)
+                          error=type(exc).__name__, shared=shared)
                 return self._finish(Verdict.REJECT, None, attempt, None, history, agent,
-                                    subject, Stage.PROVIDER, internal=True)
+                                    subject, Stage.PROVIDER, internal=True,
+                                    kind=FailureKind.PROVIDER, shared=shared,
+                                    request_sha256=current.prompt_sha256())
             outcome = self.evaluate(response.text, agent, context)
             history.append(outcome)
+            last_raw, last_request = response.text, current.prompt_sha256()
             self._log("guardrail.attempt", agent, subject=subject, attempt=attempt,
                       mode=response.mode, output_sha256=outcome.output_sha256,
                       stage=outcome.stage, verdict=outcome.verdict,
@@ -323,10 +391,13 @@ class Guardrail:
                 esc = self._make_escalation("review_decision", agent, subject, response.text,
                                             list(outcome.risk_reasons), binding)
                 return self._finish(Verdict.ESCALATE, outcome, attempt, esc, history, agent,
-                                    subject, outcome.stage)
+                                    subject, outcome.stage, raw=response.text,
+                                    request_sha256=current.prompt_sha256())
             if not outcome.retryable:
                 return self._finish(outcome.verdict, outcome, attempt, None, history, agent,
-                                    subject, outcome.stage, internal=outcome.internal_error)
+                                    subject, outcome.stage, internal=outcome.internal_error,
+                                    kind=_kind_of(outcome), raw=response.text,
+                                    request_sha256=current.prompt_sha256())
             if attempt > self.max_retries:
                 break
             current = LLMRequest(agent=agent, system=request.system,
@@ -334,7 +405,8 @@ class Guardrail:
 
         last = history[-1]
         return self._finish(Verdict.REJECT, last, len(history), None, history, agent, subject,
-                            last.stage, retries_exhausted=True)
+                            last.stage, retries_exhausted=True, kind=FailureKind.VALIDATION,
+                            raw=last_raw, request_sha256=last_request)
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -352,13 +424,20 @@ class Guardrail:
                               reasons=reasons, contract=self.contract.name, binding=binding)
 
     def _finish(self, verdict, outcome, attempts, esc, history, agent, subject, stage, *,
-                internal=False, retries_exhausted=False):
+                internal=False, retries_exhausted=False, kind=None, shared=False, raw=None,
+                request_sha256=None):
         self._log("guardrail.verdict", agent, subject=subject, verdict=verdict, stage=stage,
                   attempts=attempts, model_called=True, escalation_id=esc,
-                  internal_error=internal, retries_exhausted=retries_exhausted)
+                  internal_error=internal, retries_exhausted=retries_exhausted,
+                  failure_kind=kind)
         return RunResult(verdict, outcome, attempts, True, esc, (), history,
-                         internal_error=internal, retries_exhausted=retries_exhausted)
+                         internal_error=internal, retries_exhausted=retries_exhausted,
+                         failure_kind=kind, failure_shared=shared, raw_output=raw,
+                         request_sha256=request_sha256, agent=agent)
 
     def _log(self, event: str, actor: str, **data: Any) -> None:
-        self.audit.append(event, actor, {k: str(v) if isinstance(v, StrEnum) else v
-                                         for k, v in data.items()})
+        try:
+            self.audit.append(event, actor, {k: str(v) if isinstance(v, StrEnum) else v
+                                             for k, v in data.items()})
+        except OSError as exc:  # classify by type: a write failure of the audit log
+            raise GuardrailAuditError(f"audit write failed ({type(exc).__name__})") from exc

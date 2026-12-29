@@ -23,3 +23,15 @@ contact the maintainer through the GitHub profile
   gitleaks should also be run.
 - The audit log is tamper-evident under conditions documented in
   [docs/audit-log.md](docs/audit-log.md). It is not a security boundary.
+
+## Design boundaries in the demos
+
+- AI output is untrusted until Guardrail validates it. It never decides ownership, eligibility,
+  tool permissions, approval thresholds or which contract applies.
+- Ticket text is untrusted. Keyword screening is a heuristic, not prompt-injection protection.
+  The real controls are structural: delimited data, mandatory validation and code-enforced
+  permissions.
+- Every action, automatic or human-approved, is revalidated against current trusted data
+  immediately before it runs. A residual time-of-check to time-of-use window remains; see
+  [docs/limitations.md](docs/limitations.md).
+- Reviewers are not authenticated, and there is no exactly-once execution guarantee.
