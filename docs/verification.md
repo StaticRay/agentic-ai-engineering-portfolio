@@ -10,7 +10,7 @@ audit or a certification.
 
 | Evidence | Result | Reproduce |
 |---|---|---|
-| Automated test suite | **414 passed**, network access blocked | `pytest` |
+| Automated test suite | **418 passed**, network access blocked | `pytest` |
 | Lint | clean | `ruff check .` |
 | Guardrail adversarial corpus | **47 cases**: 43 REJECT, 4 ESCALATE, **0 PROCEED** | `pytest tests/guardrail/test_guardrail_negative_corpus.py` |
 | DeskFlow negative fixtures | **20 cases**: 18 REJECT, 2 ESCALATE, **0 PROCEED**, 0 side effects | `pytest tests/deskflow/test_deskflow_negatives.py` |
@@ -21,6 +21,7 @@ audit or a certification.
 | Offline operation | the demos run with network functions disabled | `pytest` blocks sockets for every test |
 | Documented commands | 29 commands give the expected exit status. Two exit with 1 by design: the DeskFlow reconcile that the README documents as refused, and the Guardrail reconcile syntax example, which is refused when run after the walkthrough because that item has already executed. | the commands in the READMEs and the [walkthrough](walkthrough.md) |
 | Documentation links | 0 broken local links or anchors | `python scripts/check_links.py` |
+| Checkout line endings | `.gitattributes` makes every checkout use LF. A checkout with `core.autocrlf=true` (the Git for Windows default) keeps the demo output page LF, so the exact check still passes. | `pytest tests/test_repo_portability.py` |
 | Fresh-clone install | at the P3 commit: a non-editable install from a fresh clone passed the full suite, lint and every documented command | `git clone`, `pip install .`, `pytest` |
 | Sensitive-information scans | 0 findings in the files and the full Git history, including a private term list supplied by file | `python scripts/scan_sensitive.py --history` |
 

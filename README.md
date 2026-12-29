@@ -56,7 +56,7 @@ No API key or paid service is needed. Compare your output with the
 
 ## Verification completed so far
 
-- **414 automated tests pass locally**, on Python 3.14 only.
+- **418 automated tests pass locally**, on Python 3.14 only.
 - **67 adversarial and negative test cases** (bad, risky or manipulated AI output) produced **0 PROCEED** verdicts.
 - **20 safeguard-removal checks:** each safeguard was removed in turn, and the tests caught every removal.
 - **Deterministic, offline demos.** The documented output is checked byte for byte, and installs from a fresh clone have been checked.
