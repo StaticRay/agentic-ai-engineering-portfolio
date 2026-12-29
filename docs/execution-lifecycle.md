@@ -38,9 +38,9 @@ stateDiagram-v2
     APPROVED --> SUPERSEDED
     AUTHORIZED --> BLOCKED
     APPROVED --> BLOCKED
-    EXECUTING --> EXECUTED
-    EXECUTING --> EXECUTION_FAILED
-    EXECUTING --> OUTCOME_UNKNOWN
+    EXECUTING --> EXECUTED: action returned, or reconciled
+    EXECUTING --> EXECUTION_FAILED: definite refusal, or reconciled
+    EXECUTING --> OUTCOME_UNKNOWN: action raised
     OUTCOME_UNKNOWN --> EXECUTED: reconciled
     OUTCOME_UNKNOWN --> EXECUTION_FAILED: reconciled
 ```

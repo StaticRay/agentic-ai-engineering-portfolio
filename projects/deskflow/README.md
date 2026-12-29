@@ -47,6 +47,7 @@ flowchart LR
     TK[Ticket<br/>text = untrusted<br/>customer + form = web form] --> TR[Triage agent<br/>classify + extract]
     TR --> G1{Guardrail<br/>triage contract}
     G1 -- REJECT --> X1[rejected]
+    G1 -- ESCALATE: input flagged --> MAN
     G1 -- PROCEED --> RT{Trusted routing<br/>form decides workflow}
     RT -- triage disagrees --> MAN[manual handling]
     RT --> WA[Workflow agent<br/>status / refund / account]
@@ -57,7 +58,8 @@ flowchart LR
     HR -- approve --> AP[execute_approved:<br/>revalidate, EXECUTING persisted]
     AU & AP --> MS[Mock services<br/>payments / email / CRM]
     MS --> OL[(Operation ledger<br/>business idempotency)]
-    BS[(Business store<br/>source of truth)] -. context resolver .-> G1 & G2 & AU & AP
+    BS[(Business store<br/>source of truth)] -. trusted context .-> G1 & G2
+    BS -. context resolver, read again<br/>just before revalidation .-> AU & AP
 ```
 
 | Module | Role |

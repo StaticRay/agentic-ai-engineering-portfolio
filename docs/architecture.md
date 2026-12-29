@@ -35,7 +35,66 @@ flowchart TB
 | `guardrail` | one explicit verdict per AI output; human review; the execution lifecycle | [Guardrail README](../projects/guardrail/README.md) |
 | `deskflow` | three business workflows, mock integrations, business-level idempotency, batch processing | [DeskFlow README](../projects/deskflow/README.md) |
 
+## Guardrail validation pipeline
+
+Every AI output goes through the same stages in order: input screening, size, parse, schema,
+semantic rules, tool permissions and risk. The diagram, with the retry and escalation rules, is in
+the [Guardrail README](../projects/guardrail/README.md).
+
+## Automatic and human-approved execution paths
+
+Both paths end in the same execution core (`_execute_core` in `projects/guardrail/review.py`), so
+an automatic action gets exactly the same protection as an approved one.
+
+```mermaid
+flowchart TB
+    P[PROCEED result] --> EP[execute_proceed:<br/>result fields checked,<br/>output hash verified]
+    EP --> R1[current context read now<br/>+ full re-evaluation]
+    R1 -- REJECT --> NA[not authorized,<br/>nothing recorded]
+    R1 -- ESCALATE --> HRV
+    R1 -- PROCEED --> AUTH[AUTO-nnnn item<br/>AUTHORIZED]
+    E[ESCALATE result] --> HRV[ESC-nnnn review item<br/>PENDING]
+    HRV -- reviewer approves --> APP[APPROVED]
+    HRV -- reviewer rejects --> REJ[REJECTED, nothing runs]
+    AUTH --> CORE
+    APP --> CORE
+    subgraph CORE[shared execution core]
+        C1[contract chosen from the<br/>trusted registry] --> C2[stored output hash checked]
+        C2 --> C3[current context read again<br/>+ every stage re-run]
+        C3 --> C4{binding unchanged?}
+        C4 -- yes --> C5[execution.requested audited,<br/>EXECUTING persisted]
+        C5 --> C6[action runs once<br/>with a stable key]
+    end
+    C2 -- mismatch --> BL[BLOCKED]
+    C3 -- hard failure --> BL
+    C4 -- changed --> SUP[SUPERSEDED +<br/>one fresh review or authorization]
+```
+
+The states that follow, including reconciliation, are in
+[execution-lifecycle.md](execution-lifecycle.md).
+
 ## Trust boundaries
+
+```mermaid
+flowchart LR
+    subgraph UN[untrusted]
+        TXT[ticket text]
+        OUT[AI output]
+    end
+    subgraph TR[trusted]
+        FORM[ticket form + customer<br/>treated as an authenticated form]
+        STORE[(business store)]
+        POL[contracts, policies,<br/>thresholds, registry]
+    end
+    HUM[human decision<br/>self-asserted name]
+    SIM[(simulated execution:<br/>ledger + mock services)]
+    TXT -- screened, delimited --> OUT
+    OUT -- validated against --> POL
+    STORE -- facts for every check --> POL
+    FORM -- chooses the workflow --> POL
+    POL -- PROCEED --> SIM
+    POL -- ESCALATE --> HUM -- approve, then re-check --> SIM
+```
 
 | Layer | Trust | Examples |
 |---|---|---|
@@ -49,6 +108,24 @@ flowchart TB
 The AI never decides ownership, eligibility, permissions, thresholds, which workflow runs or
 which contract applies. Those come from trusted data and application policy. Human approval
 cannot waive a hard check either: execution revalidates everything against current data.
+
+## Two layers of duplicate protection
+
+```mermaid
+flowchart TB
+    A1[authorization AUTO-0002<br/>key AUTO-0002:binding] --> G{Guardrail:<br/>is this item still ready?}
+    A2[new AI output or new approval<br/>new item, new key] --> G
+    G -- no: already executing or done --> R0[refused]
+    G -- yes --> L{DeskFlow ledger:<br/>operation refund:A-2004}
+    L -- COMPLETED, same payload --> R1[original result returned,<br/>no new side effect]
+    L -- different payload --> R2[IdempotencyConflict,<br/>no side effect]
+    L -- STARTED, no outcome --> R3[OperationUnresolved,<br/>waits for reconciliation]
+    L -- new, or FAILED earlier --> R4[STARTED, then side effect,<br/>then COMPLETED]
+```
+
+Guardrail's layer knows *authorizations*. DeskFlow's ledger knows *business operations*, keyed by
+trusted data and never by AI output. The details are in
+[execution-lifecycle.md](execution-lifecycle.md#two-layers-of-idempotency).
 
 ## Shared state
 

@@ -257,6 +257,10 @@ guardrail review reconcile ESC-0002 --outcome succeeded --reviewer "Your Name" \
     --evidence "gateway shows refund for the idempotency key"
 ```
 
+This is the command's syntax. It applies only to an item that is EXECUTING or OUTCOME_UNKNOWN.
+After the walkthrough above, ESC-0002 is already EXECUTED, so running it there is refused with exit
+status 1 and changes nothing.
+
 Reconciliation records a fact with a named reviewer and evidence. It never runs the action
 and never moves the item back to APPROVED.
 

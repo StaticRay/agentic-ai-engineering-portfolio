@@ -25,3 +25,16 @@ Seven fictional refund tickets run through the full validation pipeline. A scrip
 reviewer approves one high-value refund and rejects another. See
 [projects/guardrail/README.md](../projects/guardrail/README.md) for how to review the
 escalations yourself.
+
+## DeskFlow demo (available now)
+
+```bash
+deskflow --fixed-clock demo --reset
+```
+
+Fourteen synthetic support tickets across three workflows: order status, refunds and account
+escalation. Low-risk actions run automatically after a fresh check. A scripted reviewer handles
+the rest, and the safety checks show that a re-run causes no new side effects. See
+[projects/deskflow/README.md](../projects/deskflow/README.md).
+
+The exact output of both demos is in [docs/demo-output.md](../docs/demo-output.md).

@@ -14,6 +14,25 @@ Kept current at every milestone.
 - The GitHub Actions workflow (`.github/workflows/ci.yml`) has **not yet run on GitHub**.
 - Python 3.11, 3.12 and 3.13 compatibility is **unverified** until CI runs. Local testing used Python 3.14.
 - No independent secret scanner (for example gitleaks) has been run yet.
+- No independent source-code QA has been done yet.
+- The Mermaid diagrams have not been rendered, locally or on GitHub. They were checked against
+  the code, and `scripts/check_links.py` checks their basic structure only.
+
+## What is not claimed
+
+Nothing in this repository claims:
+
+- **Sole or independent authorship.** The code, tests and documentation were produced by Claude
+  Code under Michael's direction, with ChatGPT-assisted guidance. Michael does not claim to have
+  written or manually reviewed every line. See [ai-collaboration.md](ai-collaboration.md).
+- **Mastery of every component,** or **professional software-engineering employment**.
+- **Production deployment** or production readiness.
+- **Real customer transactions.** All data is synthetic, and every action is simulated.
+- **Live AI integration.** Only the scripted mock provider exists.
+- **Independent QA**, or a **security certification** of any kind.
+- **Remote CI results.** CI has not run yet.
+- **Compatibility with untested Python versions.** Only 3.14 has been tested.
+- **Exactly-once external execution.**
 
 ## By design
 
