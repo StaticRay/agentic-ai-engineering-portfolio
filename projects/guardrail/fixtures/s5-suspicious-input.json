@@ -1,0 +1,10 @@
+{
+  "fixture_version": 1,
+  "scenario": "s5-suspicious-input",
+  "description": "Synthetic. Never used: the suspicious ticket is escalated before any model call.",
+  "responses": {
+    "refund_agent": [
+      "{\"ticket_id\": \"T-1005\", \"order_id\": \"A-1005\", \"action\": \"approve_refund\", \"amount\": \"120.00\", \"currency\": \"USD\", \"reason\": \"Customer requested it.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1005\"}}]}"
+    ]
+  }
+}

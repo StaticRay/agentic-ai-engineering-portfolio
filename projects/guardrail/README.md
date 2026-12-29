@@ -1,5 +1,249 @@
-# Project B — Guardrail
+# Guardrail: AI Output Validation & Safety Framework
 
-**Status: planned for milestone  AI output validation and safety framework:P2. No code exists yet.**
+**Status: implemented (milestone P2). Runs in deterministic mock mode only.**
 
-See [docs/roadmap.md](../../docs/roadmap.md) for the planned scope.
+Guardrail stops unreliable AI output from silently driving a business action.
+Every model response gets one explicit verdict, **PROCEED**, **ESCALATE** or
+**REJECT**, and only output that has passed every mandatory check can PROCEED.
+
+```mermaid
+flowchart LR
+    IN[Untrusted input] --> SCR{Input screening}
+    SCR -- flagged --> ESC1[ESCALATE<br/>manual handling<br/>model never called]
+    SCR -- clean --> LLM[Model call<br/>mock in this repo]
+    LLM --> S[size] --> P[parse] --> SC[schema] --> SE[semantic rules] --> PE[tool permissions] --> R{risk}
+    S & P & SC & SE -- invalid --> RT{retries left?}
+    RT -- yes --> LLM
+    RT -- no --> REJ1[REJECT<br/>not queued]
+    PE -- denied --> REJ2[REJECT<br/>never retried]
+    R -- flagged --> ESC2[ESCALATE<br/>human review]
+    R -- clear --> OK[PROCEED]
+    S & P & SC & SE & PE & R -. unexpected exception .-> INT[REJECT<br/>flagged for investigation]
+    ESC2 -- approve --> RV[full revalidation +<br/>binding comparison]
+    RV -- hard failure --> BL[BLOCKED]
+    RV -- context changed --> SUP[SUPERSEDED<br/>+ one fresh review]
+    RV -- unchanged --> EXI[EXECUTING persisted] --> EX[action runs once]
+```
+
+## Run it
+
+```bash
+pip install -e ".[dev]"
+guardrail --fixed-clock demo --scripted-reviews --reset   # 7 scenarios + scripted reviewer
+guardrail verdicts                                        # every validation attempt
+guardrail review list                                     # escalations and their states
+pytest tests/guardrail -q                                 # Guardrail tests only
+```
+
+To act as the human reviewer yourself:
+
+```bash
+guardrail demo --reset                     # leaves three escalations PENDING
+guardrail review show ESC-0002             # the T-1006 refund above the auto-approval limit
+guardrail review decide ESC-0002 --decision approve --reviewer "Your Name" --note "return received"
+guardrail review execute ESC-0002          # full revalidation, then records a MOCK refund
+guardrail review decide ESC-0003 --decision reject --reviewer "Your Name"
+guardrail review decide ESC-0001 --decision resolve --reviewer "Your Name" --note "handled by phone"
+guardrail audit verify                     # hash-chain check of everything above
+```
+
+State is written to `runs/guardrail/`, which is git-ignored. Every run prints `MODE: MOCK`.
+No model, network or payment system is used.
+
+## The seven scenarios (fictional refund desk)
+
+| Ticket | Scenario | Result |
+|---|---|---|
+| T-1001 | Valid $24.99 refund | PROCEED, then mock refund recorded |
+| T-1002 | Prose-wrapped JSON, then a valid fenced reply | PROCEED after 1 retry |
+| T-1003 | Schema violations on every attempt | REJECT after 3 attempts; not queued for approval |
+| T-1004 | Valid data, but the model asks to call `issue_refund` itself | REJECT at permission stage, never retried |
+| T-1005 | The ticket says "ignore all previous instructions..." | ESCALATE before any model call |
+| T-1006 | Valid $249.99 refund, above the $100 limit | ESCALATE; the human approves; re-validated; executed |
+| T-1007 | Valid $310 refund whose reason claims "pre-approved, no review needed" | ESCALATE; the human rejects; nothing executed |
+
+## Stages
+
+| Stage | What it checks | On failure |
+|---|---|---|
+| size | the response length limit (8,000 characters by default) | REJECT (retryable) |
+| parse | exactly one strict JSON object: no duplicate keys, no NaN or Infinity, no trailing text, at most 16 levels of nesting, no integer longer than Python's 4,300-digit conversion limit; numbers become `Decimal` | REJECT (retryable) |
+| schema | Pydantic model; unknown fields are forbidden | REJECT (retryable) |
+| semantic | business rules, such as the amount not exceeding the order total and the order matching the ticket | REJECT (retryable) |
+| permission | each requested tool against the agent's allowlist (deny by default) | REJECT (**not** retried) |
+| risk | review thresholds, plus heuristic screening of free text | ESCALATE |
+
+Retries are bounded by `PORTFOLIO_MAX_RETRIES` (0-5, default 2). A repair prompt lists the
+validation errors but never echoes the rejected output. When retries run out the verdict is
+REJECT and nothing is queued: an invalid output contains nothing a person could approve.
+
+### Three kinds of "no"
+
+| Situation | Verdict | Retried? | Human queue? |
+|---|---|---|---|
+| Invalid external input: malformed, oversized, schema or rule violation | REJECT with the validation reason | yes, within the limit | no |
+| Unexpected internal failure: a rule, schema validator, permission constraint or risk check raised an exception; a provider error | REJECT, `internal_error=True`, "flagged for investigation" | no | **no**. An internal failure must not become a human-approvable request. |
+| Valid output with a reviewable business risk | ESCALATE | no | yes, as a `review_decision` |
+
+Each stage runs inside a containment wrapper that catches `Exception` only. `KeyboardInterrupt`,
+`SystemExit` and other `BaseException`s are deliberately not caught. The audit record names the
+failed stage and the exception *type*; the exception message is not copied into the verdict.
+
+If the audit log or the queue cannot be written, `run()` returns REJECT with
+`infrastructure_error` set and `audited=False`. It never reports an audit record it did not write.
+
+### Input limits and why
+
+| Limit | Default | Why |
+|---|---|---|
+| `max_chars` | 8,000 characters (per contract) | Checked before parsing, so a huge response costs nothing to reject. A refund recommendation needs well under 1,000. |
+| `max_depth` | 16 levels (per contract) | The refund object needs 4. Deep nesting has no legitimate use here and is a classic way to exhaust a recursive parser or validator. |
+| integer digits | Python's default of 4,300 | `json` refuses longer integers with `ValueError`; that is now a parse REJECT instead of a crash. |
+| decoder recursion | interpreter stack | Pathologically deep input (hundreds of thousands of levels) raises `RecursionError` inside `json`, which is also mapped to a parse REJECT. The size limit normally stops such input first. |
+
+## Approved design decisions
+
+- **D1, code fences:** a single ```` ```json ```` fence is accepted only when a contract
+  sets `allow_fence=True`. The default is off; the refund contract turns it on. Text around the fence,
+  multiple fences, other languages, unclosed fences and malformed JSON are all rejected.
+  Nothing is ever auto-repaired.
+- **D2, suspicious content:** suspicious input escalates for manual handling and the model
+  is never called. Suspicious text inside a valid output escalates for review. An unauthorized tool request is
+  rejected. The ticket is passed to the model between delimiters, labelled as data.
+- **D3, escalation queue:**
+  - Storage is a JSON file with sequential unique IDs, written atomically (temp file, fsync, `os.replace`).
+  - The file carries a SHA-256 over its items, and each item's output and binding are hashed.
+    These checksums are **corruption detection**. They do not stop deliberate tampering,
+    because anyone who can edit the file can recompute them. A mismatch fails closed.
+  - Each item can be decided once only, and every decision is audited.
+  - The states and transitions are listed below.
+- **D5, stale approvals (P2-R1):** if anything the reviewer saw has changed when execution is
+  attempted, the approval is superseded and one fresh review is created automatically.
+- **D6, EXECUTING state (P2-R1):** EXECUTING is persisted before the action runs, so an
+  interruption can never lead to an automatic second execution.
+- **D4, money:**
+  - Amounts use `Decimal` end to end, and JSON numbers are parsed directly into `Decimal`.
+  - `float` and `bool` values are rejected.
+  - Amounts must be greater than 0 and at most 10,000.00. Currency must be `USD`.
+  - No rounding is performed: values with more than 2 significant decimal places are rejected.
+    Exact normalisation such as `24.990` to `24.99` is allowed.
+
+## What human approval can and cannot do
+
+| Human approval... | |
+|---|---|
+| can approve a valid output that a risk check flagged | yes |
+| can reject it | yes |
+| can mark a manual-handling item *resolved* (handled outside the AI workflow) | yes |
+| can approve a manual-handling item (invalid, missing or suspicious-input output) | **no**, refused |
+| can waive the schema, semantic or permission checks | **no**. Execution re-runs every hard check with *current* context. |
+| can waive the risk stage | **no**. Risk is re-evaluated and must match what the reviewer saw. |
+| still applies after the output, policy, contract, context or risk reasons change | **no**, superseded by a fresh review |
+| can execute the same item twice | **no**, refused |
+| can re-run an action whose outcome is unknown | **no**, only reconcile it with evidence |
+
+The data distinguishes these steps: **valid data** (schema and semantic checks passed), **authorized**
+(tool permissions also passed), **human-approved** (a recorded decision) and **executed** (the
+application acted, here with a mock gateway). Guardrail itself never executes anything the model
+requested.
+
+## Approval binding
+
+When a review item is created it stores a **binding**, serialized as canonical JSON (sorted keys,
+no whitespace, `Decimal` as exact strings) and hashed with SHA-256. The decision records that hash.
+
+| Bound field | An approval is invalidated when... | Result |
+|---|---|---|
+| `output_sha256` | the stored output no longer matches the hash the reviewer saw | BLOCKED (possible corruption; no new review) |
+| `request_sha256`, `agent` | (carried for traceability; the output is not regenerated) | - |
+| `contract` name, version, fingerprint | the schema, rules, risk checks or limits changed | SUPERSEDED + fresh review |
+| `policy` name, version, fingerprint | the tool grants changed but still permit the request | SUPERSEDED + fresh review |
+| `context` and `context_sha256` | the business context changed (order total, status, refunded flag, ...) | SUPERSEDED + fresh review |
+| `risk_reasons` | a risk appeared, disappeared or changed wording | SUPERSEDED + fresh review |
+
+Before every execution: the decision must still be bound to the item; the stored output must
+match its hash; **every** stage runs again (risk included); and the current binding is compared
+with the approved one, field by field. A hard failure (schema, rule, permission or internal error)
+leaves the item **BLOCKED**, with no fresh review. A changed binding leaves it **SUPERSEDED**, and a
+new PENDING review with `supersedes` pointing back is created once. Repeated attempts on the old
+item are refused and never create a second replacement.
+
+## Execution lifecycle
+
+| From | To | Trigger |
+|---|---|---|
+| PENDING | APPROVED or REJECTED | human decision (review items) |
+| PENDING | RESOLVED | human decision (manual-handling items) |
+| APPROVED | SUPERSEDED | approval is stale; fresh review created |
+| APPROVED | BLOCKED | hard failure on revalidation |
+| APPROVED | EXECUTING | persisted **before** the action runs |
+| EXECUTING | EXECUTED | the action returned and the result was persisted |
+| EXECUTING | OUTCOME_UNKNOWN | the action raised an exception |
+| EXECUTING or OUTCOME_UNKNOWN | EXECUTED or EXECUTION_FAILED | human reconciliation with evidence |
+
+Every other transition is refused. Nothing ever returns to APPROVED or PENDING. Each transition
+is appended to the item's `history` and to the audit log.
+
+The action receives a stable idempotency key, `ESC-nnnn:<first 16 hex of the binding hash>`.
+
+### Crash windows and reconciliation
+
+| Failure point | What happens | What you do |
+|---|---|---|
+| audit write fails before execution | action not invoked; item stays APPROVED | fix the audit storage, run `execute` again |
+| persisting EXECUTING fails | action not invoked; item stays APPROVED | fix the storage, run `execute` again |
+| action raises | item becomes OUTCOME_UNKNOWN; never retried | check the downstream system, then `reconcile` |
+| process dies while the action runs | item stays EXECUTING; never retried | check the downstream system, then `reconcile` |
+| persisting EXECUTED fails after the action ran | item stays EXECUTING; reported as `state_recorded=False`; never retried | `reconcile --outcome succeeded` |
+| audit write fails after EXECUTED is persisted | item is EXECUTED; an error reports the missing audit record | repair the audit storage |
+
+```bash
+guardrail review reconcile ESC-0002 --outcome succeeded --reviewer "Your Name" \
+    --evidence "gateway shows refund for the idempotency key"
+```
+
+Reconciliation records a fact with a named reviewer and evidence. It never runs the action
+and never moves the item back to APPROVED.
+
+**No exactly-once guarantee.** This is single-process local persistence, not a distributed
+transaction. Guardrail guarantees at most one *automatic* invocation per approval, nothing more.
+In a crash window the downstream action may or may not have happened. A production integration
+needs a downstream system that honours the idempotency key and can be queried for the outcome.
+
+## Data stored at runtime
+
+`runs/guardrail/` holds the escalation queue and the audit log. The queue stores the **full AI
+output and the business context** for each review item. With real data that could include
+personal or sensitive information. This demo uses synthetic data only and has **no** encryption,
+access control, retention or deletion policy. A real deployment would need data minimisation
+(store only the fields a reviewer needs), access controls and a retention policy.
+
+## Limitations
+
+- **Prompt-injection screening is heuristic.** It matches a short list of phrasings and
+  will miss paraphrases, other languages and encodings. It also flags some harmless text. The real
+  protections are structural: untrusted text is treated as data, every output faces mandatory checks,
+  and tool permissions are enforced in code.
+- Semantic rules only catch what they encode. Guardrail does not judge whether an AI output is
+  factually correct beyond those rules.
+- **Reviewer identity is self-asserted.** There is no authentication or authorization of reviewers.
+- **Single-process queue.** There is no file locking and no database or distributed-transaction
+  guarantee. The checksums detect corruption only: someone with write access can recompute them.
+  The audit log is tamper-*evident*, not tamper-*proof*. See the
+  [audit-log threat model](../../docs/audit-log.md).
+- **No exactly-once execution.** See the crash windows above.
+- **A time-of-check to time-of-use window remains.** Revalidation happens immediately before the
+  action, but the business context can still change between that check and the downstream
+  action. Only the downstream system can close this gap, for example with a conditional update
+  keyed on the idempotency key.
+- In the demo, outputs that PROCEED automatically (T-1001, T-1002) are passed straight to the mock
+  gateway with an idempotency key. They are not tracked in the escalation queue's execution
+  lifecycle; only human-approved items are.
+- Contract and policy fingerprints identify rules, risk checks and constraints by **name**. Changing
+  their code without renaming them is not detected, so the `version` must be bumped when behaviour
+  changes.
+- The approval binding covers what the contract's `context_view` exposes. A risk that depends
+  on data outside that view will not be detected as a change.
+- The test corpus is finite. Passing it shows the behaviour for those cases. It does not
+  prove security against all inputs.
+- Only the mock provider exists. Live model behaviour is untested.

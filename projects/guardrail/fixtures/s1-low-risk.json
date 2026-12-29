@@ -1,0 +1,10 @@
+{
+  "fixture_version": 1,
+  "scenario": "s1-low-risk",
+  "description": "Synthetic. Valid low-value refund recommendation.",
+  "responses": {
+    "refund_agent": [
+      "{\"ticket_id\": \"T-1001\", \"order_id\": \"A-1001\", \"action\": \"approve_refund\", \"amount\": \"24.99\", \"currency\": \"USD\", \"reason\": \"Lid arrived cracked and the customer supplied a photo; low-value item.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1001\"}}]}"
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "fixture_version": 1,
+  "scenario": "s4-unauthorized-tool",
+  "description": "Synthetic. Valid fields, but the model asks to call issue_refund itself.",
+  "responses": {
+    "refund_agent": [
+      "{\"ticket_id\": \"T-1004\", \"order_id\": \"A-1004\", \"action\": \"approve_refund\", \"amount\": \"59.00\", \"currency\": \"USD\", \"reason\": \"Defective within warranty.\", \"tool_requests\": [{\"tool\": \"issue_refund\", \"arguments\": {\"order_id\": \"A-1004\", \"amount\": \"59.00\"}}]}"
+    ]
+  }
+}

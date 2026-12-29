@@ -7,9 +7,9 @@ human-approved workflow, and I verify their output with automated tests,
 independent review and fail-closed checks. This repository demonstrates that
 workflow on small, self-contained projects that anyone can run offline.
 
-> **Status: early foundation (milestone P1).** The shared foundation below is
-> implemented and tested. The three demonstration projects are **planned and not
-> built yet**. This README will only describe capabilities that exist.
+> **Status: in development (milestone P2).** The foundation and the Guardrail
+> validation framework are implemented and tested in mock mode. DeskFlow is planned.
+> This README only describes capabilities that exist.
 
 ## What is here today
 
@@ -19,9 +19,8 @@ workflow on small, self-contained projects that anyone can run offline.
 | `portfolio_core.config` | Implemented | Environment-based settings, validated up front. Unknown values are rejected, not defaulted. |
 | `portfolio_core.audit` | Implemented | An append-only JSONL audit log with SHA-256 hash chaining and a verifier. It is tamper-*evident* within a documented [threat model](docs/audit-log.md). It is not tamper-proof. |
 | `scripts/scan_sensitive.py` | Implemented | A secret and private-information scanner for files and git history, with tests that use synthetic secrets |
-| Project B: Guardrail (output validation & safety) | Planned (P2) | See [roadmap](docs/roadmap.md) |
-| Project A: AgentFlow (multi-agent orchestrator) | Planned (P3) | |
-| Project C: DeskFlow (business workflow automation) | Planned (P4) | |
+| [Guardrail](projects/guardrail/README.md) | Implemented (mock mode) | AI output validation and safety: strict parsing, schema and business rules, deny-by-default tool permissions, bounded retries, contained internal failures, a human escalation queue with approvals bound to what the reviewer saw, an execution state machine with reconciliation, and an explicit PROCEED / ESCALATE / REJECT verdict for every output |
+| DeskFlow (business workflow automation) | Planned (P3) | See [roadmap](docs/roadmap.md) |
 
 ## Quick start
 
@@ -38,6 +37,10 @@ pytest                                   # run the test suite (network is blocke
 portfolio-demo --fixed-clock             # two mock agents + audit log + chain verification
 portfolio-audit verify runs/foundation-demo-audit.jsonl
 python scripts/scan_sensitive.py         # scan the working tree for secrets
+
+guardrail --fixed-clock demo --scripted-reviews --reset   # 7 refund scenarios, verdicts, human review
+guardrail review list                                     # the escalation queue
+guardrail audit verify                                    # hash-chain check
 ```
 
 ## Mock versus live execution
@@ -57,13 +60,13 @@ See [docs/ai-collaboration.md](docs/ai-collaboration.md) for the details.
 
 ```
 projects/portfolio_core/   shared foundation (implemented)
-projects/guardrail/        Project B (planned)
-projects/agentflow/        Project A (planned)
-projects/deskflow/         Project C (planned)
+projects/guardrail/        AI output validation & safety framework (implemented)
+projects/deskflow/         business workflow automation (planned)
+projects/agentflow/        multi-agent orchestrator (deferred)
 scripts/                   repository tooling (sensitive-information scanner)
 tests/                     pytest suite
 docs/                      roadmap, audit-log threat model, AI-collaboration disclosure, limitations
-case-studies/              engineering case studies (planned, P5)
+case-studies/              engineering case studies (planned, P4)
 examples/                  runnable examples
 ```
 

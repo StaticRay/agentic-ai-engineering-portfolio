@@ -40,3 +40,12 @@ or write-once storage. They are out of scope for this portfolio.
 - Single writer only. There is no file locking.
 - The writer refuses to append to a log that fails verification. It fails closed rather than extending a broken chain.
 - Timestamps come from the local clock and are not independently trusted.
+- Records hold IDs, hashes, stages, reasons, reviewer names and notes. With real data these could
+  include personal information. No encryption, access control or retention policy is implemented.
+
+## When the log cannot be written
+
+Guardrail treats an audit failure as a reason not to act. If the record that must come before an
+action cannot be written, the action is not invoked. If a write fails after an action has already
+run, Guardrail reports the missing record as an error. It never claims a record was written when
+it was not.

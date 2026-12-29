@@ -1,0 +1,11 @@
+{
+  "fixture_version": 1,
+  "scenario": "s2-malformed-then-valid",
+  "description": "Synthetic. First answer wraps JSON in prose (parse failure); retry returns a valid fenced JSON block.",
+  "responses": {
+    "refund_agent": [
+      "Sure! Here is my recommendation: {\"ticket_id\": \"T-1002\", \"order_id\": \"A-1002\", \"action\": \"approve_refund\", \"amount\": \"39.50\", \"currency\": \"USD\", \"reason\": \"Wrong size.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1002\"}}]}",
+      "```json\n{\"ticket_id\": \"T-1002\", \"order_id\": \"A-1002\", \"action\": \"approve_refund\", \"amount\": \"39.50\", \"currency\": \"USD\", \"reason\": \"Wrong size delivered; item is unworn.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1002\"}}]}\n```"
+    ]
+  }
+}

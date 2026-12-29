@@ -15,4 +15,13 @@ Running the demo again appends to the existing log, which continues the chain.
 The scripted responses live in
 [`projects/portfolio_core/fixtures/foundation-demo.json`](../projects/portfolio_core/fixtures/foundation-demo.json).
 
-Examples for Projects A, B and C will be added in milestones P2–P4.
+## Guardrail demo (available now)
+
+```bash
+guardrail --fixed-clock demo --scripted-reviews --reset
+```
+
+Seven fictional refund tickets run through the full validation pipeline. A scripted
+reviewer approves one high-value refund and rejects another. See
+[projects/guardrail/README.md](../projects/guardrail/README.md) for how to review the
+escalations yourself.

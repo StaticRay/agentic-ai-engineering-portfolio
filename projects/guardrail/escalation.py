@@ -1,0 +1,354 @@
+"""File-based human escalation queue with an explicit execution lifecycle.
+
+There are two kinds of escalation:
+
+* ``review_decision``: the AI output passed every hard check, but a risk check asked for a
+  human. The item stores the output and a **binding** (see below). The reviewer may approve
+  or reject it. Approval does not execute anything; ``guardrail.review.execute_approved`` does that.
+* ``manual_handling``: suspicious input. No AI output is approvable. The reviewer can only mark it
+  RESOLVED, meaning it was handled outside the AI workflow.
+
+Invalid AI outputs (REJECT) are never queued, because there is nothing a human may approve.
+
+State transitions (anything not listed is refused with ``DecisionError``):
+
+    review_decision
+      PENDING         -> APPROVED | REJECTED          (human decision)
+      APPROVED        -> EXECUTING                    (persisted BEFORE the action runs)
+      APPROVED        -> SUPERSEDED                   (binding changed; new review created)
+      APPROVED        -> BLOCKED                      (hard validation/permission failure)
+      EXECUTING       -> EXECUTED                     (action returned; outcome persisted)
+      EXECUTING       -> OUTCOME_UNKNOWN              (action raised; result uncertain)
+      EXECUTING       -> EXECUTED | EXECUTION_FAILED  (reconciliation after interruption)
+      OUTCOME_UNKNOWN -> EXECUTED | EXECUTION_FAILED  (human reconciliation)
+    manual_handling
+      PENDING         -> RESOLVED
+
+Only APPROVED items can start execution. An item left in EXECUTING after a crash, or in
+OUTCOME_UNKNOWN, is never retried automatically. A person must reconcile it using
+evidence from the downstream system. Reconciliation records a fact; it never runs the action.
+
+**Approval binding.** Each review item stores a ``binding`` and its SHA-256: the agent, request
+hash, output hash, contract identity, policy identity, business-context view and risk
+reasons shown to the reviewer. A decision records the binding hash it approved.
+
+**Persistence.**
+* The queue is one JSON file, written via a temp file, fsync and ``os.replace``.
+* The file stores a SHA-256 over its items, and each item's output and binding are hashed too.
+  These hashes detect **corruption** (a truncated, edited or damaged file). They do **not** protect
+  against a malicious writer, who can simply recompute them.
+* Any mismatch raises ``QueueCorruptedError``, and every operation fails closed.
+* Not provided: reviewer authentication, file locking or multi-process safety, distributed
+  transactions, exactly-once execution, encryption or retention management. The file holds
+  the full AI output and business context, which in real use could include personal data.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Callable
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal
+
+from portfolio_core.audit import AuditLog
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from guardrail.fingerprint import plain, sha256_of
+
+FORMAT_VERSION = 2
+
+
+class QueueError(Exception):
+    pass
+
+
+class QueueCorruptedError(QueueError):
+    pass
+
+
+class DecisionError(QueueError):
+    """The operation is not allowed in the item's current state or kind."""
+
+
+class State(StrEnum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    RESOLVED = "RESOLVED"
+    SUPERSEDED = "SUPERSEDED"
+    BLOCKED = "BLOCKED"
+    EXECUTING = "EXECUTING"
+    EXECUTED = "EXECUTED"
+    OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+    EXECUTION_FAILED = "EXECUTION_FAILED"
+
+
+Kind = Literal["review_decision", "manual_handling"]
+Decision = Literal["approve", "reject", "resolve"]
+
+TRANSITIONS: dict[str, dict[State, frozenset[State]]] = {
+    "review_decision": {
+        State.PENDING: frozenset({State.APPROVED, State.REJECTED}),
+        State.APPROVED: frozenset({State.EXECUTING, State.SUPERSEDED, State.BLOCKED}),
+        State.EXECUTING: frozenset({State.EXECUTED, State.OUTCOME_UNKNOWN,
+                                    State.EXECUTION_FAILED}),
+        State.OUTCOME_UNKNOWN: frozenset({State.EXECUTED, State.EXECUTION_FAILED}),
+    },
+    "manual_handling": {State.PENDING: frozenset({State.RESOLVED})},
+}
+_DECISION_STATE = {"approve": State.APPROVED, "reject": State.REJECTED,
+                   "resolve": State.RESOLVED}
+RECONCILABLE = frozenset({State.EXECUTING, State.OUTCOME_UNKNOWN})
+
+
+class HumanDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    decision: Decision
+    reviewer: str = Field(min_length=1, max_length=100)
+    note: str = Field(default="", max_length=1000)
+    ts: str
+    binding_sha256: str | None = None  # what exactly was approved or rejected
+
+
+class Transition(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    from_state: State
+    to_state: State
+    ts: str
+    actor: str
+    note: str = ""
+
+
+class EscalationItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^ESC-\d{4,}$")
+    kind: Kind
+    state: State
+    contract: str
+    agent: str
+    subject: str
+    reasons: list[str]
+    raw_output: str | None
+    raw_sha256: str | None
+    binding: dict[str, Any] | None = None
+    binding_sha256: str | None = None
+    created_ts: str
+    decision: HumanDecision | None = None
+    supersedes: str | None = None
+    superseded_by: str | None = None
+    execution_key: str | None = None
+    outcome_note: str = ""
+    history: list[Transition] = Field(default_factory=list)
+
+
+def _items_hash(items: list[dict[str, Any]]) -> str:
+    blob = json.dumps(items, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class EscalationQueue:
+    def __init__(
+        self, path: str | Path, audit: AuditLog, clock: Callable[[], datetime] = _now
+    ) -> None:
+        self.path = Path(path)
+        self.audit = audit
+        self._clock = clock
+        self._items: dict[str, EscalationItem] = {}
+        if self.path.exists():
+            self._items = self._load()
+
+    # ------------------------------------------------------------------ persistence
+    def _load(self) -> dict[str, EscalationItem]:
+        try:
+            envelope = json.loads(self.path.read_text(encoding="utf-8"))
+            if envelope.get("format") != FORMAT_VERSION:
+                raise QueueCorruptedError("unknown queue format")
+            raw_items = envelope["items"]
+            if _items_hash(raw_items) != envelope["items_sha256"]:
+                raise QueueCorruptedError("items hash mismatch: the file was modified or damaged")
+            items = [EscalationItem.model_validate(i) for i in raw_items]
+        except QueueCorruptedError:
+            raise
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError, ValidationError,
+                UnicodeDecodeError) as exc:
+            raise QueueCorruptedError(f"queue file is unreadable ({type(exc).__name__})") from exc
+        result: dict[str, EscalationItem] = {}
+        for item in items:
+            if item.id in result:
+                raise QueueCorruptedError(f"duplicate escalation id {item.id}")
+            if item.raw_output is not None and _text_hash(item.raw_output) != item.raw_sha256:
+                raise QueueCorruptedError(f"{item.id}: stored output does not match its hash")
+            if item.binding is not None and sha256_of(item.binding) != item.binding_sha256:
+                raise QueueCorruptedError(f"{item.id}: stored binding does not match its hash")
+            if (item.decision is not None and item.kind == "review_decision"
+                    and item.decision.binding_sha256 != item.binding_sha256):
+                raise QueueCorruptedError(f"{item.id}: decision is not bound to this item")
+            result[item.id] = item
+        return result
+
+    def _save(self) -> None:
+        items = [i.model_dump(mode="json") for i in self._items.values()]
+        envelope = {"format": FORMAT_VERSION, "items": items, "items_sha256": _items_hash(items)}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+            json.dump(envelope, handle, indent=2, sort_keys=True, ensure_ascii=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.path)
+
+    def _reload(self) -> None:
+        """Re-read from disk before every operation, so corruption is caught before it spreads."""
+        if self.path.exists():
+            self._items = self._load()
+
+    def _commit(self, item: EscalationItem, snapshot: EscalationItem | None) -> None:
+        """Persist; on failure restore the in-memory item so memory never runs ahead of disk."""
+        try:
+            self._save()
+        except BaseException:
+            if snapshot is None:
+                self._items.pop(item.id, None)
+            else:
+                self._items[item.id] = snapshot
+            raise
+
+    # ------------------------------------------------------------------ reads
+    def get(self, item_id: str) -> EscalationItem:
+        self._reload()
+        try:
+            return self._items[item_id]
+        except KeyError:
+            raise QueueError(f"no escalation {item_id}") from None
+
+    def list(self, state: State | None = None) -> list[EscalationItem]:
+        self._reload()
+        return [i for i in self._items.values() if state is None or i.state is state]
+
+    def replacement_for(self, item_id: str) -> EscalationItem | None:
+        self._reload()
+        return next((i for i in self._items.values() if i.supersedes == item_id), None)
+
+    # ------------------------------------------------------------------ creation
+    def create(
+        self, *, kind: Kind, agent: str, subject: str, raw_output: str | None,
+        reasons: list[str], contract: str, binding: dict[str, Any] | None = None,
+        supersedes: str | None = None,
+    ) -> str:
+        self._reload()
+        if kind == "review_decision" and (raw_output is None or binding is None):
+            raise QueueError("a review_decision escalation must store the output and its binding")
+        if supersedes is not None:
+            existing = next((i for i in self._items.values() if i.supersedes == supersedes), None)
+            if existing is not None:  # never create a second replacement for the same approval
+                return existing.id
+        item_id = f"ESC-{len(self._items) + 1:04d}"
+        if item_id in self._items:  # pragma: no cover - guarded by _load's duplicate check
+            raise QueueCorruptedError(f"id collision {item_id}")
+        stored_binding = plain(binding) if binding is not None else None
+        item = EscalationItem(
+            id=item_id, kind=kind, state=State.PENDING, contract=contract, agent=agent,
+            subject=subject, reasons=reasons, raw_output=raw_output,
+            raw_sha256=None if raw_output is None else _text_hash(raw_output),
+            binding=stored_binding,
+            binding_sha256=None if stored_binding is None else sha256_of(stored_binding),
+            created_ts=self._clock().isoformat(), supersedes=supersedes,
+        )
+        self._items[item_id] = item
+        self._commit(item, None)
+        self.audit.append("escalation.created", agent, {
+            "id": item_id, "kind": kind, "subject": subject, "reasons": reasons,
+            "raw_sha256": item.raw_sha256, "binding_sha256": item.binding_sha256,
+            "supersedes": supersedes,
+        })
+        return item_id
+
+    # ------------------------------------------------------------------ transitions
+    def _transition(self, item_id: str, to: State, actor: str, note: str = "",
+                    **updates: Any) -> EscalationItem:
+        item = self.get(item_id)
+        allowed = TRANSITIONS[item.kind].get(item.state, frozenset())
+        if to not in allowed:
+            raise DecisionError(f"{item_id} cannot move from {item.state} to {to}")
+        snapshot = item.model_copy(deep=True)
+        item.history.append(Transition(from_state=item.state, to_state=to,
+                                       ts=self._clock().isoformat(), actor=actor, note=note))
+        item.state = to
+        for key, value in updates.items():
+            setattr(item, key, value)
+        self._commit(item, snapshot)
+        return item
+
+    def decide(self, item_id: str, decision: Decision, reviewer: str, note: str = "") -> State:
+        item = self.get(item_id)
+        if item.state is not State.PENDING:
+            raise DecisionError(f"{item_id} already has a decision (state {item.state})")
+        target = _DECISION_STATE[decision]
+        if target not in TRANSITIONS[item.kind][State.PENDING]:
+            allowed = sorted(k for k, v in _DECISION_STATE.items()
+                             if v in TRANSITIONS[item.kind][State.PENDING])
+            raise DecisionError(
+                f"{decision!r} is not allowed for a {item.kind} escalation; allowed: {allowed}"
+            )
+        recorded = HumanDecision(decision=decision, reviewer=reviewer.strip(), note=note,
+                                 ts=self._clock().isoformat(), binding_sha256=item.binding_sha256)
+        self._transition(item_id, target, f"human:{recorded.reviewer}", note, decision=recorded)
+        self.audit.append("escalation.decided", f"human:{recorded.reviewer}", {
+            "id": item_id, "decision": decision, "state": str(target), "note": note,
+            "binding_sha256": item.binding_sha256,
+        })
+        return target
+
+    def supersede(self, item_id: str, replacement_id: str, reason: str) -> None:
+        self._transition(item_id, State.SUPERSEDED, "guardrail", reason,
+                         superseded_by=replacement_id)
+        self.audit.append("escalation.superseded", "guardrail", {
+            "id": item_id, "replacement": replacement_id, "reason": reason})
+
+    def block(self, item_id: str, reason: str) -> None:
+        self._transition(item_id, State.BLOCKED, "guardrail", reason, outcome_note=reason)
+        self.audit.append("escalation.blocked", "guardrail", {"id": item_id, "reason": reason})
+
+    def begin_execution(self, item_id: str, execution_key: str) -> None:
+        """Persist EXECUTING. Must succeed before the action may run."""
+        self._transition(item_id, State.EXECUTING, "guardrail", "action about to run",
+                         execution_key=execution_key)
+
+    def finish_execution(self, item_id: str, state: State, note: str) -> None:
+        if state not in (State.EXECUTED, State.OUTCOME_UNKNOWN):
+            raise DecisionError(f"finish_execution cannot set {state}")
+        self._transition(item_id, state, "guardrail", note, outcome_note=note)
+
+    def reconcile(self, item_id: str, outcome: Literal["succeeded", "failed"], reviewer: str,
+                  evidence: str) -> State:
+        """Record what a person established about an uncertain execution. Never re-runs it."""
+        item = self.get(item_id)
+        if item.state not in RECONCILABLE:
+            raise DecisionError(f"{item_id} is {item.state}; only EXECUTING or OUTCOME_UNKNOWN "
+                                "items can be reconciled")
+        if outcome not in ("succeeded", "failed"):
+            raise DecisionError(f"unknown reconciliation outcome {outcome!r}")
+        if not reviewer.strip() or not evidence.strip():
+            raise DecisionError("reconciliation requires a reviewer and evidence")
+        target = State.EXECUTED if outcome == "succeeded" else State.EXECUTION_FAILED
+        note = f"reconciled by {reviewer.strip()}: {evidence.strip()}"
+        self._transition(item_id, target, f"human:{reviewer.strip()}", note, outcome_note=note)
+        self.audit.append("execution.reconciled", f"human:{reviewer.strip()}", {
+            "id": item_id, "outcome": outcome, "state": str(target), "evidence": evidence})
+        return target

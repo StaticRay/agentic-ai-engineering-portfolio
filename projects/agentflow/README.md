@@ -1,5 +1,5 @@
-# Project A — AgentFlow
+# AgentFlow: human-directed multi-agent development orchestrator
 
-**Status: planned for milestone  human-directed multi-agent development orchestrator:P3. No code exists yet.**
+**Status: deferred until after the initial portfolio release. No code exists yet.**
 
-See [docs/roadmap.md](../../docs/roadmap.md) for the planned scope.
+See [docs/roadmap.md](../../docs/roadmap.md).

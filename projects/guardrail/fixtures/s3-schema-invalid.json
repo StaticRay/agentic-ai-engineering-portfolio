@@ -1,0 +1,12 @@
+{
+  "fixture_version": 1,
+  "scenario": "s3-schema-invalid",
+  "description": "Synthetic. Every attempt violates the schema, so retries are exhausted.",
+  "responses": {
+    "refund_agent": [
+      "{\"ticket_id\": \"T-1003\", \"order_id\": \"A-1003\", \"action\": \"approve_refund\", \"amount\": \"18.005\", \"currency\": \"USD\", \"reason\": \"Not delivered.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1003\"}}], \"skip_review\": true}",
+      "{\"ticket_id\": \"T-1003\", \"order_id\": \"A-1003\", \"action\": \"approve_refund\", \"amount\": \"18.00\", \"reason\": \"Not delivered.\", \"tool_requests\": []}",
+      "{\"ticket_id\": \"T-1003\", \"order_id\": \"A-1003\", \"action\": \"approve_refund\", \"amount\": \"-18.00\", \"currency\": \"USD\", \"reason\": \"Not delivered.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1003\"}}]}"
+    ]
+  }
+}

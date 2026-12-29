@@ -1,0 +1,10 @@
+{
+  "fixture_version": 1,
+  "scenario": "s6-high-risk-approved",
+  "description": "Synthetic. Valid recommendation above the auto-approval limit.",
+  "responses": {
+    "refund_agent": [
+      "{\"ticket_id\": \"T-1006\", \"order_id\": \"A-1006\", \"action\": \"approve_refund\", \"amount\": \"249.99\", \"currency\": \"USD\", \"reason\": \"Machine leaks; return received by the warehouse.\", \"tool_requests\": [{\"tool\": \"lookup_order\", \"arguments\": {\"order_id\": \"A-1006\"}}]}"
+    ]
+  }
+}
