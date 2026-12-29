@@ -79,7 +79,8 @@ def test_review_items_cannot_be_resolved(guard, queue):
 
 
 def test_blank_reviewer_is_refused(guard, queue):
-    with pytest.raises(ValueError):
+    # P5-R1 (QA-05): a clean DecisionError, no longer a Pydantic ValidationError.
+    with pytest.raises(DecisionError, match="reviewer must be"):
         queue.decide(escalate(guard), "approve", "   ")
 
 

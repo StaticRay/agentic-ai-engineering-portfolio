@@ -13,7 +13,7 @@ technical work. The four sources of work are kept separate:
 | **Michael (me)** | Project direction: objectives, approving or rejecting proposed approaches, authorizing each milestone and each commit, and deciding whether work proceeds, stops or is remediated. |
 | **ChatGPT** | Architecture and engineering guidance: recommendations, requirements, milestone prompts, acceptance criteria and review questions. Its reviews were based on Claude Code's submitted reports and design explanations. **ChatGPT did not inspect the source code, run the tests or verify the repository.** |
 | **Claude Code** | Implementation and repository-level work: plans, source code, tests and documentation within each approved boundary; repository reviews; reproducing defects; corrections; running the automated verification and reporting the actual results. |
-| **Automated verification** | Reproducible local evidence: tests, adversarial fixtures, safeguard-removal checks, lint, deterministic demos, scans and fresh-clone checks. This evidence is local only. It is not independent certification. |
+| **Automated verification** | Local evidence. Tests, adversarial fixtures, lint, deterministic demos, scans and fresh-clone checks can be rerun from the repository. Safeguard-removal experiments were run locally with scripts that are not distributed. None of this is independent certification. |
 
 A milestone does not close on a passing test count alone. Each one ends with a focused closure
 review and a set of evidence gates, and a material defect blocks the commit. The three
@@ -69,8 +69,8 @@ I authorized them, and Claude Code implemented them:
   action receives a stable idempotency key. An error or a crash leaves the item OUTCOME_UNKNOWN
   or EXECUTING, and it is never retried automatically. A person reconciles it.
 
-**Result.** **249 tests passed**. Each of **seven safeguards** was then removed in turn, and the
-tests detected every removal. Only then was Guardrail committed.
+**Result.** **249 tests passed**. In local experiments, each of **seven safeguards** was then
+removed in turn, and the tests detected every removal. Only then was Guardrail committed.
 
 ---
 
@@ -151,8 +151,8 @@ recommended with ChatGPT's help and implemented by Claude Code.
 - **18 new regression tests**, one per requirement.
 - An existing test had asserted the wrong behaviour. It was replaced by a test of the correct
   behaviour, and the legitimate case it was meant to cover is still tested.
-- Three new safeguard-removal checks confirmed that the tests detect each part of the fix. That
-  brought the total to **20 of 20 detected**.
+- Three new local safeguard-removal experiments confirmed that the tests detect each part of the
+  fix. That brought the total to **20 of 20 detected** in those local runs.
 
 **Severity, stated plainly.** Everything here is simulated, and no real money was involved. The
 defect defeated one of two independent protections. It was caught before the code was committed.

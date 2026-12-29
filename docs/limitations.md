@@ -40,6 +40,8 @@ Nothing in this repository claims:
 - Guardrail's prompt-injection screening is a heuristic, not comprehensive protection.
 - The Guardrail escalation queue and DeskFlow's business store and operation ledger are
   single-process, with no file locking. Reviewer names are self-asserted, with no authentication.
+  A reviewer name must be 1-64 printable characters after trimming. Notes and reconciliation
+  evidence are limited to 1,000 characters. Longer or invalid input is refused, not truncated.
 - All DeskFlow data is synthetic, the AI is a scripted mock, and every action is simulated.
 - The queue's SHA-256 checksums detect corruption only. Anyone who can write the file can
   recompute them, so they are not protection against deliberate tampering.
@@ -67,7 +69,13 @@ Nothing in this repository claims:
   and constraints by name, so their `version` must be bumped whenever their behaviour changes.
   Arbitrary code changes are not detected automatically.
 - Guardrail's JSON limits are a contract setting: 8,000 characters and 16 levels of nesting by
-  default. Integers longer than Python's 4,300-digit limit are rejected.
+  default. Integers longer than Python's 4,300-digit limit are rejected. Text that is not valid
+  Unicode (an unpaired surrogate, raw or as a JSON escape) is rejected and never repaired.
+- DeskFlow's model requests contain the ticket's own text, customer ID and form type, but no
+  order record. Its generated free text (reply messages, refund reasons) is checked only for
+  other order and tracking references in their usual form and screened for some suspicious
+  phrasing. It can still contain invented identifiers, misleading statements or identifier
+  variants the checks do not match. See the [DeskFlow limitations](../projects/deskflow/README.md#limitations).
 - Runtime state under `runs/` (the escalation queue, audit log, DeskFlow store and ledger)
   stores full AI outputs and business context. Here it is synthetic. Real data would need minimisation, access controls and
   a retention policy, none of which are implemented.

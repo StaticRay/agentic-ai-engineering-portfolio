@@ -48,11 +48,12 @@ Claude Code produced implementation plans, source code, tests and documentation 
 approved development boundaries. It conducted repository-level reviews, reproduced defects,
 implemented corrections and ran the reported automated verification.
 
-## Automated verification: reproducible evidence
+## Automated verification: local evidence
 
-Automated tests, adversarial fixtures, safeguard-removal checks, linting, deterministic
-demonstrations, sensitive-information scans and fresh-clone checks provide reproducible local
-evidence. **These checks do not constitute independent certification or proof of production
+Automated tests, adversarial fixtures, linting, deterministic demonstrations,
+sensitive-information scans and fresh-clone checks provide local evidence that a reader can
+rerun. Safeguard-removal experiments were also run locally, with scripts that are not
+distributed, so they cannot be reproduced from the repository. **These checks do not constitute independent certification or proof of production
 readiness.** What has and has not been verified is listed in [verification](verification.md).
 
 ## How a milestone runs

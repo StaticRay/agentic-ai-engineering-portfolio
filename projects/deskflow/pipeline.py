@@ -38,6 +38,7 @@ from guardrail.escalation import (
     EscalationQueue,
     QueueError,
     State,
+    checked_reconciliation,
 )
 from guardrail.review import (
     ActionRefused,
@@ -197,8 +198,8 @@ class Desk:
             raise DecisionError(f"{item_id} is {item.state}; nothing to reconcile")
         if outcome not in ("succeeded", "failed"):
             raise DecisionError(f"unknown reconciliation outcome {outcome!r}")
-        if not reviewer.strip() or not evidence.strip():  # checked before either layer changes
-            raise DecisionError("reconciliation requires a reviewer and evidence")
+        # Checked before either layer changes; invalid input is refused, never truncated.
+        reviewer, evidence = checked_reconciliation(reviewer, evidence)
         op_id = self.ledger.operation_for_key(item.execution_key) if item.execution_key else None
         op = self.ledger.operation(op_id) if op_id else None
         if op is None and outcome == "succeeded":

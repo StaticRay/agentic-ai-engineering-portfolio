@@ -9,6 +9,8 @@ from portfolio_core.audit import (
     AuditError,
     AuditIntegrityError,
     AuditLog,
+    AuditRecord,
+    compute_hash,
     main,
     verify_log,
 )
@@ -71,6 +73,33 @@ def test_modified_field_is_detected(log_path):
     result = verify_log(log_path)
     assert not result.ok
     assert any("hash does not match" in e for e in result.errors)
+
+
+def test_middle_record_rewritten_with_a_valid_own_hash_is_detected(tmp_path):
+    """P5-R1 (QA-02): the link check alone catches this edit.
+
+    The middle record is changed and its own ``hash`` recomputed, so it is internally
+    consistent; only the next record's ``prev_hash`` no longer matches. This detects an edit by
+    someone who can recompute one hash but does not rewrite the rest of the chain. Someone who
+    rewrites every later record is not detected without an external anchor (see
+    ``test_tail_truncation_needs_an_anchor`` and docs/limitations.md).
+    """
+    path = tmp_path / "chain.jsonl"
+    log = AuditLog(path, clock=ticking_clock())
+    for index in range(5):
+        log.append("step", "test", {"index": index})
+    assert verify_log(path).ok  # the unchanged chain passes
+
+    lines = read_lines(path)
+    middle = json.loads(lines[2])
+    middle["data"]["index"] = 99
+    middle["hash"] = compute_hash(AuditRecord.model_validate(middle).model_dump())
+    lines[2] = json.dumps(middle, sort_keys=True, separators=(",", ":")) + "\n"
+    write_lines(path, lines)
+
+    result = verify_log(path)
+    assert not result.ok
+    assert result.errors == ["line 4: prev_hash does not match the previous record"]
 
 
 def test_deleted_middle_record_is_detected(log_path):

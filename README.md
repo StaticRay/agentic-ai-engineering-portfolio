@@ -56,9 +56,9 @@ No API key or paid service is needed. Compare your output with the
 
 ## Verification completed so far
 
-- **418 automated tests pass locally**, on Python 3.14 only.
+- **485 automated tests pass locally**, on Python 3.14 only.
 - **67 adversarial and negative test cases** (bad, risky or manipulated AI output) produced **0 PROCEED** verdicts.
-- **20 safeguard-removal checks:** each safeguard was removed in turn, and the tests caught every removal.
+- **Safeguard-removal experiments (local, not reproducible from this repository):** safeguards were removed one at a time and the test suite was run. In the latest run (P5-R1) the tests caught all 43 removals; earlier gaps and their fixes are listed in the verification page. The removal scripts are not distributed. See [verification](docs/verification.md#safeguard-removal-experiments).
 - **Deterministic, offline demos.** The documented output is checked byte for byte, and installs from a fresh clone have been checked.
 - **Not done yet:**
   - remote CI (GitHub Actions);

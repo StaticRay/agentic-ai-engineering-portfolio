@@ -127,6 +127,50 @@ _DECISION_STATE = {"approve": State.APPROVED, "reject": State.REJECTED,
                    "resolve": State.RESOLVED}
 RECONCILABLE = frozenset({State.EXECUTING, State.OUTCOME_UNKNOWN})
 
+# Human input limits (P5-R1, QA-05 / QA-11). Checked before any state change, so invalid input is
+# refused with DecisionError and never truncated. "human:" + 64 characters fits the audit actor.
+MAX_REVIEWER_CHARS = 64
+MAX_NOTE_CHARS = 1000
+MAX_EVIDENCE_CHARS = 1000
+
+
+def _valid_unicode(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def checked_reviewer(reviewer: Any) -> str:
+    """The trimmed reviewer name, or DecisionError. Names are self-asserted, not authenticated."""
+    name = reviewer.strip() if isinstance(reviewer, str) else ""
+    if (not name or len(name) > MAX_REVIEWER_CHARS or not name.isprintable()
+            or not _valid_unicode(name)):
+        raise DecisionError(
+            f"reviewer must be 1-{MAX_REVIEWER_CHARS} printable characters after trimming")
+    return name
+
+
+def checked_text(value: Any, label: str, limit: int, *, required: bool) -> str:
+    """Validate free text from a person (note, evidence). Refused, never truncated."""
+    if not isinstance(value, str) or not _valid_unicode(value):
+        raise DecisionError(f"{label} must be valid text")
+    if required and not value.strip():
+        raise DecisionError(f"{label} is required")
+    if len(value) > limit:
+        raise DecisionError(f"{label} is longer than {limit} characters; it was not recorded")
+    return value
+
+
+def checked_reconciliation(reviewer: Any, evidence: Any) -> tuple[str, str]:
+    """Validate a reconciliation's reviewer and evidence before anything changes."""
+    if not (isinstance(reviewer, str) and reviewer.strip()
+            and isinstance(evidence, str) and evidence.strip()):
+        raise DecisionError("reconciliation requires a reviewer and evidence")
+    return (checked_reviewer(reviewer),
+            checked_text(evidence, "evidence", MAX_EVIDENCE_CHARS, required=True))
+
 
 class HumanDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -432,14 +476,18 @@ class EscalationQueue:
         item = self.get(item_id)
         if item.state is not State.PENDING:
             raise DecisionError(f"{item_id} already has a decision (state {item.state})")
-        target = _DECISION_STATE[decision]
+        target = _DECISION_STATE.get(decision)
+        if target is None:
+            raise DecisionError(f"unknown decision {decision!r}")
+        reviewer = checked_reviewer(reviewer)
+        note = checked_text(note, "note", MAX_NOTE_CHARS, required=False)
         if target not in TRANSITIONS[item.kind][State.PENDING]:
             allowed = sorted(k for k, v in _DECISION_STATE.items()
                              if v in TRANSITIONS[item.kind][State.PENDING])
             raise DecisionError(
                 f"{decision!r} is not allowed for a {item.kind} escalation; allowed: {allowed}"
             )
-        recorded = HumanDecision(decision=decision, reviewer=reviewer.strip(), note=note,
+        recorded = HumanDecision(decision=decision, reviewer=reviewer, note=note,
                                  ts=self._clock().isoformat(), binding_sha256=item.binding_sha256)
         self._transition(item_id, target, f"human:{recorded.reviewer}", note, decision=recorded)
         self._append("escalation.decided", f"human:{recorded.reviewer}", {
@@ -477,11 +525,10 @@ class EscalationQueue:
                                 "items can be reconciled")
         if outcome not in ("succeeded", "failed"):
             raise DecisionError(f"unknown reconciliation outcome {outcome!r}")
-        if not reviewer.strip() or not evidence.strip():
-            raise DecisionError("reconciliation requires a reviewer and evidence")
+        reviewer, evidence = checked_reconciliation(reviewer, evidence)
         target = State.EXECUTED if outcome == "succeeded" else State.EXECUTION_FAILED
-        note = f"reconciled by {reviewer.strip()}: {evidence.strip()}"
-        self._transition(item_id, target, f"human:{reviewer.strip()}", note, outcome_note=note)
-        self._append("execution.reconciled", f"human:{reviewer.strip()}", {
+        note = f"reconciled by {reviewer}: {evidence.strip()}"
+        self._transition(item_id, target, f"human:{reviewer}", note, outcome_note=note)
+        self._append("execution.reconciled", f"human:{reviewer}", {
             "id": item_id, "outcome": outcome, "state": str(target), "evidence": evidence})
         return target

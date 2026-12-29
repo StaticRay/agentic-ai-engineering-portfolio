@@ -14,6 +14,9 @@ well-formed JSON object fails with ``ParseError``:
   too deeply for the decoder become ``ParseError`` rather than escaping as other
   exceptions.
 * Nesting deeper than ``max_depth`` (default 16) is rejected after decoding.
+* Text that is not valid Unicode is rejected and never repaired: an unpaired surrogate code
+  point, whether present in the raw response or produced by a JSON escape such as
+  ``"\\ud800"`` in a key or string value (P5-R1, QA-01).
 
 Size is limited before parsing by the contract's ``max_chars``. See the Guardrail README
 "Limits" section for the chosen values and their rationale.
@@ -59,6 +62,29 @@ def unwrap_fence(text: str) -> str:
     return body
 
 
+def _has_lone_surrogate(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _reject_invalid_unicode(value: Any) -> None:
+    """Refuse decoded strings (keys and values) that are not valid Unicode. Iterative."""
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            if _has_lone_surrogate(node):
+                raise ParseError("JSON string is not valid Unicode (unpaired surrogate escape)")
+        elif isinstance(node, dict):
+            stack.extend(node.keys())
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+
+
 def json_depth(value: Any) -> int:
     """Nesting depth of decoded JSON, computed iteratively (no recursion)."""
     deepest, stack = 0, [(value, 1)]
@@ -76,6 +102,8 @@ def json_depth(value: Any) -> int:
 def parse_json_object(
     raw: str, *, allow_fence: bool = False, max_depth: int = DEFAULT_MAX_DEPTH
 ) -> dict[str, Any]:
+    if _has_lone_surrogate(raw):
+        raise ParseError("response is not valid Unicode text (unpaired surrogate)")
     text = raw.strip()
     if not text:
         raise ParseError("empty response")
@@ -104,4 +132,5 @@ def parse_json_object(
     depth = json_depth(value)
     if depth > max_depth:
         raise ParseError(f"JSON nesting depth {depth} exceeds the limit of {max_depth}")
+    _reject_invalid_unicode(value)
     return value

@@ -188,7 +188,10 @@ AUTO-0002's own execution key, which is refused with `IdempotencyConflict`.
   contacted, and live model behaviour is untested.
 - Single process, local JSON files, no locking. The checksums detect corruption only, not
   deliberate edits. The audit log is tamper-evident, not tamper-proof.
-- Reviewer names are self-asserted. There is no authentication or authorization.
+- Reviewer names are self-asserted. There is no authentication or authorization. A reviewer name
+  must be 1-64 printable characters after trimming. Notes and reconciliation evidence are limited
+  to 1,000 characters. Longer or invalid input is refused before anything changes; it is never
+  truncated.
 - Injection screening is keyword-based. The real protections are structural: delimited data,
   mandatory checks and code-enforced permissions.
 - **No exactly-once guarantee.** At most one automatic invocation per authorization, plus a
@@ -203,8 +206,23 @@ AUTO-0002's own execution key, which is refused with `IdempotencyConflict`.
 - A refund whose order record and gateway record disagree (for example, the order write failed
   after the gateway applied the refund) stays unresolved. Repairing it is a manual step outside
   the tool.
-- The status-reply text check rejects other order and tracking references, but not other
-  customer identifiers. Protection against disclosing another customer's data is structural:
-  the model is only ever given the ticket's own customer and verified order.
+- **What the model receives.** Each agent request contains the ticket ID, the customer ID, the
+  form type and the customer's ticket text, marked as untrusted data. It contains no order record:
+  no verified order, status, tracking number or amount. The model's claims about the order are
+  checked against the trusted record afterwards. On a retry the request also carries the previous
+  attempt's rejection messages. Some of these name a value from the ticket's own verified order,
+  such as its total or status. No other customer's trusted records are ever loaded into a model
+  request.
+- **Generated free text is not verified.** The status-reply `message` and the refund `reason` are
+  model-written text. The message check rejects other order and tracking references in their
+  usual form, and screening flags some suspicious phrasing. Generated text can still contain
+  invented identifiers (for example another customer ID or name), misleading statements, or
+  identifier variants that the checks do not match, such as an order number written with a
+  non-ASCII hyphen. Keeping other customers' records out of the model's input means the model
+  cannot copy them from there. It does not make the text correct, and it does not make a
+  reference to another customer impossible. There is no further free-text review.
+- Model output that is not valid Unicode (an unpaired surrogate, in the text or as a JSON escape)
+  is rejected for that ticket as a validation failure, and the batch continues. It is never
+  repaired.
 - `execute_proceed` re-derives the verdict, risk and output hash. It takes the result's `agent`
   and request hash as trusted application data, not as values from AI output.

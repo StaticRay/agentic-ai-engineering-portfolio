@@ -124,7 +124,13 @@ class _StageError(Exception):
 
 
 def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    """SHA-256 of the exact code points of ``text``. Never raises for a ``str``.
+
+    ``surrogatepass`` only makes the hash total: for valid Unicode the bytes are ordinary UTF-8,
+    and an unpaired surrogate is hashed as itself, not replaced or repaired. Such text is then
+    rejected by the parse stage (P5-R1, QA-01).
+    """
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 @dataclass(frozen=True)

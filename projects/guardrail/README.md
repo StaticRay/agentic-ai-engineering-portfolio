@@ -68,7 +68,7 @@ No model, network or payment system is used.
 | Stage | What it checks | On failure |
 |---|---|---|
 | size | the response length limit (8,000 characters by default) | REJECT (retryable) |
-| parse | exactly one strict JSON object: no duplicate keys, no NaN or Infinity, no trailing text, at most 16 levels of nesting, no integer longer than Python's 4,300-digit conversion limit; numbers become `Decimal` | REJECT (retryable) |
+| parse | exactly one strict JSON object: no duplicate keys, no NaN or Infinity, no trailing text, at most 16 levels of nesting, no integer longer than Python's 4,300-digit conversion limit, no text that is not valid Unicode (an unpaired surrogate, raw or as a `\u` escape; never repaired); numbers become `Decimal` | REJECT (retryable) |
 | schema | Pydantic model; unknown fields are forbidden | REJECT (retryable) |
 | semantic | business rules, such as the amount not exceeding the order total and the order matching the ticket | REJECT (retryable) |
 | permission | each requested tool against the agent's allowlist (deny by default) | REJECT (**not** retried) |
@@ -286,6 +286,8 @@ access control, retention or deletion policy. A real deployment would need data 
 - Semantic rules only catch what they encode. Guardrail does not judge whether an AI output is
   factually correct beyond those rules.
 - **Reviewer identity is self-asserted.** There is no authentication or authorization of reviewers.
+  A reviewer name must be 1-64 printable characters after trimming. Notes and reconciliation
+  evidence are limited to 1,000 characters. Longer or invalid input is refused, not truncated.
 - **Single-process queue.** There is no file locking and no database or distributed-transaction
   guarantee. The checksums detect corruption only: someone with write access can recompute them.
   The audit log is tamper-*evident*, not tamper-*proof*. See the
