@@ -43,7 +43,8 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ParseError(f"duplicate key {key!r}")
+            # The key is not quoted: it is model-chosen text (P5-R2, FR-03).
+            raise ParseError("duplicate key in a JSON object (key name not shown)")
         result[key] = value
     return result
 

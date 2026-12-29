@@ -77,8 +77,10 @@ class ToolPolicy:
         supplied = set(request.arguments)
         unexpected = supplied - grant.allowed_args
         if unexpected:
+            # Argument names are model-chosen: report how many, and what is allowed (FR-03).
             return PolicyDecision(
-                False, request.tool, f"unexpected argument(s) {sorted(unexpected)}"
+                False, request.tool, f"{len(unexpected)} unexpected argument(s); allowed: "
+                f"{sorted(grant.allowed_args)}"
             )
         missing = grant.required_args - supplied
         if missing:

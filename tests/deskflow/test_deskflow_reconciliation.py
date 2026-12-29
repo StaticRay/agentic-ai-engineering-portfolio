@@ -167,12 +167,28 @@ def test_invalid_inputs_change_no_record(applied, outcome, reviewer, evidence):
     assert _snapshot(desk, "refund:A-2008", "A-2008", item_id) == before
 
 
+@pytest.mark.parametrize("reviewer,evidence", [
+    ("", "e"), ("Ops", " "), ("Ops", "e" * 1001), ("r" * 65, "e")])
+def test_deskflow_refuses_invalid_input_before_the_queue_is_consulted(applied, monkeypatch,
+                                                                      reviewer, evidence):
+    # P5-R2: the queue validates the same input itself, before its intent record and before the
+    # ledger is settled. This test keeps DeskFlow's own check covered as a separate layer.
+    desk, item_id = applied
+    calls = []
+    monkeypatch.setattr(desk.queue, "reconcile", lambda *a, **k: calls.append(a))
+    with pytest.raises(DecisionError):
+        desk.reconcile(item_id, "succeeded", reviewer, evidence)
+    assert calls == []
+
+
 # ---------------------------------------------------------------- interrupted reconciliation
 def _interrupt_queue_once(desk, monkeypatch):
+    # P5-R2: the ledger is settled inside queue.reconcile, after its intent audit record and
+    # before the queue saves its own state. The crash is simulated at that point.
     def broken(*_args, **_kwargs):
         raise QueueError("simulated crash after the ledger was settled")
 
-    monkeypatch.setattr(desk.queue, "reconcile", broken)
+    monkeypatch.setattr(desk.queue, "_transition", broken)
 
 
 def test_interrupted_succeeded_reconcile_is_safe_and_can_be_finished(applied, monkeypatch):

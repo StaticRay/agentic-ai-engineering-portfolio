@@ -43,6 +43,29 @@ evidence from the downstream system. Reconciliation records a fact; it never run
 hash, output hash, contract identity, policy identity, business-context view and risk
 reasons shown to the reviewer. A decision records the binding hash it approved.
 
+**Authorization evidence (P5-R2, FR-01).** A decision, an automatic authorization and a
+reconciliation are each recorded in three steps:
+
+1. an *intent* audit record (``escalation.decision_requested``,
+   ``execution.authorization_requested``, ``execution.reconcile_requested``) carrying the
+   transition id and the SHA-256 of the transition's **evidence**: item id, kind, transition id,
+   decision type, reviewer or ``automatic``, timestamp, binding hash (which covers the reviewed
+   output's hash), and the contract and policy identity from the binding. If this write fails,
+   nothing is changed;
+2. the queue file is saved with the new state;
+3. a *completion* audit record (``escalation.decided``, ``execution.authorized``,
+   ``execution.reconciled``) carrying the same transition id and evidence hash. If this write
+   fails, the state is saved but the transition is **incomplete**: ``AuditIncompleteError`` says
+   so, and it is never reported as refused or as successful.
+
+An intent alone never authorizes anything. An APPROVED or AUTHORIZED item may execute only if
+the verified audit log holds a completion record whose evidence hash equals the hash recomputed
+from the item as it is stored now (``require_authorization_evidence``). A missing, mismatched or
+foreign record, or a log that fails verification, refuses execution. ``recover`` lets a named
+person complete an incomplete transition, and only when the matching intent record exists.
+Items written before format 4 carry no transition id; their pending items can be decided
+normally, but an APPROVED or AUTHORIZED legacy item is refused, never grandfathered.
+
 **Persistence.**
 * The queue is one JSON file, written via a temp file, fsync and ``os.replace``.
 * The file stores a SHA-256 over its items, and each item's output and binding are hashed too.
@@ -65,15 +88,16 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from portfolio_core.audit import AuditError, AuditLog
+from portfolio_core.audit import AuditError, AuditLog, verified_records
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from guardrail.fingerprint import plain, sha256_of
 
-FORMAT_VERSION = 3
-# Format 2 (P2) files load unchanged: format 3 only adds a kind, a state and optional fields.
-# Files written by this version cannot be read by P2 code.
-READABLE_FORMATS = frozenset({2, 3})
+FORMAT_VERSION = 4
+# Format 2 (P2) and 3 (P3) files load unchanged: format 3 added a kind, a state and optional
+# fields; format 4 (P5-R2) adds optional transition ids. Files written by this version cannot be
+# read by earlier code (one-way upgrade).
+READABLE_FORMATS = frozenset({2, 3, 4})
 MAX_AUTO_SUPERSESSIONS = 3
 
 
@@ -87,6 +111,14 @@ class QueueCorruptedError(QueueError):
 
 class DecisionError(QueueError):
     """The operation is not allowed in the item's current state or kind."""
+
+
+class AuthorizationEvidenceError(DecisionError):
+    """The item's decision or authorization lacks matching, verified audit evidence."""
+
+
+class AuditIncompleteError(AuditError):
+    """The state change WAS saved, but its completion audit record could not be written."""
 
 
 class State(StrEnum):
@@ -180,6 +212,7 @@ class HumanDecision(BaseModel):
     note: str = Field(default="", max_length=1000)
     ts: str
     binding_sha256: str | None = None  # what exactly was approved or rejected
+    transition_id: str | None = None  # format 4; None on items decided before P5-R2
 
 
 class Authorization(BaseModel):
@@ -190,6 +223,7 @@ class Authorization(BaseModel):
     policy: Literal["automatic"] = "automatic"
     ts: str
     binding_sha256: str  # exactly what was authorized
+    transition_id: str | None = None  # format 4; None on items authorized before P5-R2
 
 
 class Transition(BaseModel):
@@ -200,6 +234,7 @@ class Transition(BaseModel):
     ts: str
     actor: str
     note: str = ""
+    transition_id: str | None = None  # set for decisions and reconciliations (format 4)
 
 
 class EscalationItem(BaseModel):
@@ -244,6 +279,61 @@ def execution_key(item: EscalationItem) -> str:
     if item.binding_sha256 is None:
         raise QueueError(f"{item.id} has no binding, so it has no execution key")
     return f"{item.id}:{item.binding_sha256[:16]}"
+
+
+# ------------------------------------------------------------------ evidence (P5-R2, FR-01)
+# evidence type -> (intent event, completion event)
+EVIDENCE_EVENTS = {
+    "decision": ("escalation.decision_requested", "escalation.decided"),
+    "authorization": ("execution.authorization_requested", "execution.authorized"),
+    "reconciliation": ("execution.reconcile_requested", "execution.reconciled"),
+}
+
+
+def _identity(item: EscalationItem) -> dict[str, Any]:
+    binding = item.binding or {}
+    # The reviewed output is bound through ``binding_sha256`` (the binding holds its hash). The
+    # stored text itself is checked separately against the binding before execution.
+    return {"id": item.id, "kind": item.kind, "contract": binding.get("contract"),
+            "policy": binding.get("policy")}
+
+
+def _reconciliation_entry(item: EscalationItem) -> Transition | None:
+    return next((t for t in reversed(item.history) if t.transition_id is not None
+                 and t.from_state in RECONCILABLE and t.actor.startswith("human:")), None)
+
+
+def transition_evidence(item: EscalationItem, evidence_type: str) -> dict[str, Any] | None:
+    """The evidence a transition's audit records are bound to, from the item as stored.
+
+    ``None`` when the item has no such transition, or recorded it before format 4.
+    """
+    if evidence_type == "decision":
+        d = item.decision
+        if d is None or d.transition_id is None:
+            return None
+        return {**_identity(item), "evidence": "decision", "transition_id": d.transition_id,
+                "decision": d.decision, "reviewer": d.reviewer, "note": d.note, "ts": d.ts,
+                "binding_sha256": d.binding_sha256}
+    if evidence_type == "authorization":
+        a = item.authorization
+        if a is None or a.transition_id is None:
+            return None
+        return {**_identity(item), "evidence": "authorization", "transition_id": a.transition_id,
+                "decision": a.policy, "ts": a.ts, "binding_sha256": a.binding_sha256}
+    if evidence_type == "reconciliation":
+        t = _reconciliation_entry(item)
+        if t is None:
+            return None
+        return {**_identity(item), "evidence": "reconciliation", "transition_id": t.transition_id,
+                "actor": t.actor, "ts": t.ts, "from_state": str(t.from_state),
+                "to_state": str(t.to_state), "note": t.note}
+    raise ValueError(f"unknown evidence type {evidence_type!r}")
+
+
+def evidence_sha256(item: EscalationItem, evidence_type: str) -> str | None:
+    evidence = transition_evidence(item, evidence_type)
+    return None if evidence is None else sha256_of(evidence)
 
 
 def _now() -> datetime:
@@ -317,6 +407,87 @@ class EscalationQueue:
             self.audit.append(event, actor, data)
         except OSError as exc:
             raise AuditError(f"audit write failed ({type(exc).__name__})") from exc
+
+    def _append_after_save(self, event: str, actor: str, data: dict[str, Any],
+                           saved: str) -> None:
+        """The audit record that follows a saved state change. Its failure is not a refusal."""
+        try:
+            self._append(event, actor, data)
+        except AuditError as exc:
+            cause = exc.__cause__ if exc.__cause__ is not None else exc
+            raise AuditIncompleteError(
+                f"{saved} was SAVED, but its audit record ({event}) could not be written "
+                f"({type(cause).__name__}); the transition is incomplete. Restore audit "
+                f"storage, then run 'review recover {data.get('id')}'") from exc
+
+    def _evidence_records(self, item: EscalationItem, evidence_type: str
+                          ) -> tuple[str | None, bool, bool]:
+        """(evidence hash, intent recorded, completion recorded) in the verified audit log."""
+        digest = evidence_sha256(item, evidence_type)
+        if digest is None:
+            return None, False, False
+        intent, complete = EVIDENCE_EVENTS[evidence_type]
+        found = {r.event for r in verified_records(self.audit.path)
+                 if r.event in (intent, complete) and r.data.get("id") == item.id
+                 and r.data.get("evidence_sha256") == digest}
+        return digest, intent in found, complete in found
+
+    def require_authorization_evidence(self, item_id: str) -> None:
+        """Refuse unless the item's decision or authorization has its completion record.
+
+        The record must be in a log that verifies, name this item, and carry the evidence hash
+        recomputed from the item as stored now, so evidence for another item, another decision
+        or an edited decision does not count.
+        """
+        item = self.get(item_id)
+        evidence_type = "authorization" if item.kind == "auto_execution" else "decision"
+        event = EVIDENCE_EVENTS[evidence_type][1]
+        digest, _intent, complete = self._evidence_records(item, evidence_type)
+        if digest is None:
+            raise AuthorizationEvidenceError(
+                f"{item_id} was recorded without transition evidence (queue format before 4); "
+                "it is not executable and cannot be recovered")
+        if not complete:
+            raise AuthorizationEvidenceError(
+                f"{item_id} is {item.state}, but the audit log has no matching {event} record; "
+                f"not executed. Run 'review recover {item_id}' if the decision was really made")
+
+    def recover(self, item_id: str, reviewer: str) -> list[str]:
+        """Complete an incomplete transition's audit record. Never changes queue state.
+
+        Only possible when the intent record with the same evidence hash exists: it proves the
+        transition was requested exactly as saved. Returns the completion events written (empty
+        when nothing was missing). Repeating it is harmless.
+        """
+        reviewer = checked_reviewer(reviewer)
+        item = self.get(item_id)
+        missing: list[tuple[str, str]] = []
+        applicable = 0
+        for evidence_type in EVIDENCE_EVENTS:
+            digest, intent, complete = self._evidence_records(item, evidence_type)
+            if digest is None:
+                continue
+            applicable += 1
+            if complete:
+                continue
+            if not intent:
+                raise DecisionError(
+                    f"{item_id}: no {EVIDENCE_EVENTS[evidence_type][0]} record matches the saved "
+                    f"{evidence_type}; it cannot be completed and stays non-executable")
+            missing.append((evidence_type, digest))
+        if applicable == 0:
+            raise DecisionError(f"{item_id} has no transition evidence to recover (queue format "
+                                "before 4, or nothing was decided)")
+        written = []
+        for evidence_type, digest in missing:
+            event = EVIDENCE_EVENTS[evidence_type][1]
+            evidence = transition_evidence(item, evidence_type)
+            self._append(event, f"recovery:{reviewer}", {
+                "id": item_id, "transition_id": evidence["transition_id"],
+                "evidence_sha256": digest, "state": str(item.state), "recovered": True,
+                "recovered_by": reviewer})
+            written.append(event)
+        return written
 
     def _reload(self) -> None:
         """Re-read from disk before every operation, so corruption is caught before it spreads."""
@@ -404,11 +575,11 @@ class EscalationQueue:
         )
         self._items[item_id] = item
         self._commit(item, None)
-        self._append("escalation.created", agent, {
+        self._append_after_save("escalation.created", agent, {
             "id": item_id, "kind": kind, "subject": subject, "reasons": reasons,
             "raw_sha256": item.raw_sha256, "binding_sha256": item.binding_sha256,
             "supersedes": supersedes,
-        })
+        }, f"{item_id} (PENDING, not executable)")
         return item_id
 
     def _find(self, kind: str, subject: str, raw_output: str | None,
@@ -446,26 +617,39 @@ class EscalationQueue:
             agent=agent, subject=subject, reasons=[], raw_output=raw_output,
             raw_sha256=_text_hash(raw_output), binding=stored_binding,
             binding_sha256=binding_sha, created_ts=ts, supersedes=supersedes,
-            authorization=Authorization(ts=ts, binding_sha256=binding_sha),
+            authorization=Authorization(ts=ts, binding_sha256=binding_sha,
+                                        transition_id=f"{item_id}:authorization:1"),
         )
+        digest = evidence_sha256(item, "authorization")
+        evidence = {"id": item_id, "transition_id": item.authorization.transition_id,
+                    "evidence_sha256": digest}
+        # 1. intent: if it fails, nothing is saved.
+        self._append("execution.authorization_requested", "guardrail:auto",
+                     {**evidence, "subject": subject})
+        # 2. state, 3. completion.
         self._items[item_id] = item
         self._commit(item, None)
-        self._append("execution.authorized", "guardrail:auto", {
-            "id": item_id, "subject": subject, "raw_sha256": item.raw_sha256,
+        self._append_after_save("execution.authorized", "guardrail:auto", {
+            **evidence, "subject": subject, "raw_sha256": item.raw_sha256,
             "binding_sha256": binding_sha, "supersedes": supersedes,
-        })
+        }, f"{item_id} (AUTHORIZED)")
         return item_id
 
     # ------------------------------------------------------------------ transitions
-    def _transition(self, item_id: str, to: State, actor: str, note: str = "",
+    def _transition(self, item_id: str, to: State, actor: str, note: str = "", *,
+                    transition_id: str | None = None, _entry: Transition | None = None,
                     **updates: Any) -> EscalationItem:
         item = self.get(item_id)
         allowed = TRANSITIONS[item.kind].get(item.state, frozenset())
         if to not in allowed:
             raise DecisionError(f"{item_id} cannot move from {item.state} to {to}")
         snapshot = item.model_copy(deep=True)
-        item.history.append(Transition(from_state=item.state, to_state=to,
-                                       ts=self._clock().isoformat(), actor=actor, note=note))
+        if _entry is None:
+            _entry = Transition(from_state=item.state, to_state=to, ts=self._clock().isoformat(),
+                                actor=actor, note=note, transition_id=transition_id)
+        elif _entry.from_state is not item.state or _entry.to_state is not to:
+            raise DecisionError(f"{item_id} changed state while its transition was prepared")
+        item.history.append(_entry)
         item.state = to
         for key, value in updates.items():
             setattr(item, key, value)
@@ -487,24 +671,37 @@ class EscalationQueue:
             raise DecisionError(
                 f"{decision!r} is not allowed for a {item.kind} escalation; allowed: {allowed}"
             )
+        transition_id = f"{item_id}:decision:{len(item.history) + 1}"
         recorded = HumanDecision(decision=decision, reviewer=reviewer, note=note,
-                                 ts=self._clock().isoformat(), binding_sha256=item.binding_sha256)
-        self._transition(item_id, target, f"human:{recorded.reviewer}", note, decision=recorded)
-        self._append("escalation.decided", f"human:{recorded.reviewer}", {
-            "id": item_id, "decision": decision, "state": str(target), "note": note,
+                                 ts=self._clock().isoformat(), binding_sha256=item.binding_sha256,
+                                 transition_id=transition_id)
+        actor = f"human:{recorded.reviewer}"
+        digest = evidence_sha256(item.model_copy(update={"decision": recorded}), "decision")
+        evidence = {"id": item_id, "transition_id": transition_id, "evidence_sha256": digest}
+        # 1. intent: if it fails, nothing is saved and the decision was not made.
+        self._append("escalation.decision_requested", actor, {
+            **evidence, "decision": decision, "binding_sha256": item.binding_sha256})
+        # 2. state, 3. completion.
+        self._transition(item_id, target, actor, note, decision=recorded,
+                         transition_id=transition_id)
+        self._append_after_save("escalation.decided", actor, {
+            **evidence, "decision": decision, "state": str(target), "note": note,
             "binding_sha256": item.binding_sha256,
-        })
+        }, f"{item_id} {target}")
         return target
 
     def supersede(self, item_id: str, replacement_id: str, reason: str) -> None:
         self._transition(item_id, State.SUPERSEDED, "guardrail", reason,
                          superseded_by=replacement_id)
-        self._append("escalation.superseded", "guardrail", {
-            "id": item_id, "replacement": replacement_id, "reason": reason})
+        self._append_after_save("escalation.superseded", "guardrail", {
+            "id": item_id, "replacement": replacement_id, "reason": reason},
+            f"{item_id} SUPERSEDED (not executable)")
 
     def block(self, item_id: str, reason: str) -> None:
         self._transition(item_id, State.BLOCKED, "guardrail", reason, outcome_note=reason)
-        self._append("escalation.blocked", "guardrail", {"id": item_id, "reason": reason})
+        self._append_after_save("escalation.blocked", "guardrail",
+                                {"id": item_id, "reason": reason},
+                                f"{item_id} BLOCKED (not executable)")
 
     def begin_execution(self, item_id: str, execution_key: str) -> None:
         """Persist EXECUTING. Must succeed before the action may run."""
@@ -517,8 +714,14 @@ class EscalationQueue:
         self._transition(item_id, state, "guardrail", note, outcome_note=note)
 
     def reconcile(self, item_id: str, outcome: Literal["succeeded", "failed"], reviewer: str,
-                  evidence: str) -> State:
-        """Record what a person established about an uncertain execution. Never re-runs it."""
+                  evidence: str, *, before_state_change: Callable[[], Any] | None = None
+                  ) -> State:
+        """Record what a person established about an uncertain execution. Never re-runs it.
+
+        ``before_state_change`` runs after the intent record and before the queue changes; an
+        application uses it to settle its own records (DeskFlow's ledger), so an unavailable
+        audit log is detected before *either* layer changes.
+        """
         item = self.get(item_id)
         if item.state not in RECONCILABLE:
             raise DecisionError(f"{item_id} is {item.state}; only EXECUTING or OUTCOME_UNKNOWN "
@@ -528,7 +731,20 @@ class EscalationQueue:
         reviewer, evidence = checked_reconciliation(reviewer, evidence)
         target = State.EXECUTED if outcome == "succeeded" else State.EXECUTION_FAILED
         note = f"reconciled by {reviewer}: {evidence.strip()}"
-        self._transition(item_id, target, f"human:{reviewer}", note, outcome_note=note)
-        self._append("execution.reconciled", f"human:{reviewer}", {
-            "id": item_id, "outcome": outcome, "state": str(target), "evidence": evidence})
+        actor = f"human:{reviewer}"
+        transition_id = f"{item_id}:reconciliation:{len(item.history) + 1}"
+        entry = Transition(from_state=item.state, to_state=target, ts=self._clock().isoformat(),
+                           actor=actor, note=note, transition_id=transition_id)
+        digest = evidence_sha256(item.model_copy(update={"history": [*item.history, entry]}),
+                                 "reconciliation")
+        record = {"id": item_id, "transition_id": transition_id, "evidence_sha256": digest}
+        # 1. intent: if it fails, neither this queue nor the caller's records change.
+        self._append("execution.reconcile_requested", actor, {**record, "outcome": outcome})
+        if before_state_change is not None:
+            before_state_change()
+        # 2. state, 3. completion.
+        self._transition(item_id, target, actor, note, outcome_note=note, _entry=entry)
+        self._append_after_save("execution.reconciled", actor, {
+            **record, "outcome": outcome, "state": str(target), "evidence": evidence},
+            f"{item_id} {target}")
         return target

@@ -16,6 +16,15 @@ Threat model (see docs/audit-log.md):
   tamper-EVIDENT under the conditions above. It is NOT tamper-proof.
 
 The log assumes a single writer process. It does not lock the file.
+
+Failed writes (P5-R2, FR-04): the writer's sequence number and head hash advance only after a
+record has been written and flushed to the file system. If opening the file fails, nothing was
+written and the writer stays usable. If a failure happens after the file was opened (while
+writing, flushing or syncing), it is uncertain whether the record reached the file, so the writer
+becomes **unusable** and refuses further appends. Recovery is to open a new ``AuditLog`` on the
+path, which verifies the chain again: a complete last record is kept and the chain continues; a
+partial last line fails verification and needs manual repair. Durability beyond ``fsync`` (for
+example of the directory entry, or of storage hardware caches) is not claimed.
 """
 
 from __future__ import annotations
@@ -43,6 +52,10 @@ class AuditError(Exception):
 
 class AuditIntegrityError(AuditError):
     """The existing log failed verification, so appending to it was refused."""
+
+
+class AuditWriterUnusableError(AuditError):
+    """An earlier write may have been partial; reopen the log to verify it before writing."""
 
 
 class AuditRecord(BaseModel):
@@ -124,8 +137,25 @@ def verify_log(path: str | Path, expected_head: str | None = None) -> Verificati
     return VerificationResult(not errors, count, prev, errors)
 
 
+def verified_records(path: str | Path) -> list[AuditRecord]:
+    """Every record of a log that verifies; raise ``AuditIntegrityError`` if it does not.
+
+    A missing log has no records. Used to look up the audit evidence that must exist before an
+    authorization may execute (P5-R2, FR-01).
+    """
+    path = Path(path)
+    if not path.exists():
+        return []
+    result = verify_log(path)
+    if not result.ok:
+        raise AuditIntegrityError(f"{path.name} fails verification: " + "; ".join(result.errors))
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return [AuditRecord.model_validate(json.loads(line)) for line in handle if line.strip()]
+
+
 class AuditLog:
-    """Append-only writer. Refuses to extend a log that fails verification."""
+    """Append-only writer. Refuses to open a log that fails verification, and refuses further
+    appends after a write whose outcome is uncertain (see the module docstring)."""
 
     def __init__(self, path: str | Path, clock: Callable[[], datetime] = _utc_now) -> None:
         self.path = Path(path)
@@ -142,6 +172,7 @@ class AuditLog:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._seq = 0
             self._head = GENESIS_HASH
+        self._unusable: str | None = None
 
     @property
     def head_hash(self) -> str:
@@ -151,7 +182,15 @@ class AuditLog:
     def record_count(self) -> int:
         return self._seq
 
+    @property
+    def usable(self) -> bool:
+        return self._unusable is None
+
     def append(self, event: str, actor: str, data: dict[str, Any] | None = None) -> AuditRecord:
+        if self._unusable is not None:
+            raise AuditWriterUnusableError(
+                f"audit writer unusable after a failed write ({self._unusable}); reopen "
+                f"{self.path.name} to verify it")
         try:
             # Round-trip so stored data is exactly what verification will hash.
             clean = json.loads(json.dumps(data or {}, ensure_ascii=False, allow_nan=False))
@@ -170,10 +209,17 @@ class AuditLog:
         }
         body["hash"] = compute_hash(body)
         record = AuditRecord.model_validate(body)
-        with self.path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(_canonical(record.model_dump()).decode("utf-8") + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        line = _canonical(record.model_dump()).decode("utf-8") + "\n"
+        handle = self.path.open("a", encoding="utf-8", newline="\n")  # fails: nothing written
+        try:
+            with handle:
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except BaseException as exc:
+            # The record may or may not be in the file. Never continue from a guessed state.
+            self._unusable = type(exc).__name__
+            raise
         self._seq += 1
         self._head = record.hash
         return record

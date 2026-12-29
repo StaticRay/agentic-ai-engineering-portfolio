@@ -158,7 +158,10 @@ def test_queue_actions_are_audited(guard, queue, audit):
     queue.decide(item_id, "reject", "Jane Reviewer", "outside policy")
     events = [json.loads(x) for x in audit.path.read_text(encoding="utf-8").splitlines()]
     names = [e["event"] for e in events]
-    assert names[-3:] == ["escalation.created", "guardrail.verdict", "escalation.decided"]
+    # P5-R2 (FR-01): the decision is announced by an intent record before the state changes.
+    assert names[-4:] == ["escalation.created", "guardrail.verdict",
+                          "escalation.decision_requested", "escalation.decided"]
+    assert events[-1]["data"]["evidence_sha256"] == events[-2]["data"]["evidence_sha256"]
     assert events[-1]["actor"] == "human:Jane Reviewer"
     assert events[-1]["data"]["binding_sha256"] == queue.get(item_id).binding_sha256
     assert verify_log(audit.path).ok

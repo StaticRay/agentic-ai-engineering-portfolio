@@ -21,6 +21,7 @@ from pathlib import Path
 
 from portfolio_core.audit import AuditError, AuditLog, verify_log
 from portfolio_core.config import ConfigError, load_settings
+from portfolio_core.console import incomplete_cause, safe_console
 from portfolio_core.llm import LLMRequest, MockLLMClient
 
 from guardrail.engine import Guardrail, GuardrailInfrastructureError, Verdict
@@ -226,7 +227,19 @@ def cmd_review(ws: Workspace, args, out: Out) -> int:
         state = ws.queue.reconcile(args.id, args.outcome, args.reviewer, args.evidence)
         out(f"{args.id} -> {state} (reconciled by {args.reviewer!r}; nothing was re-run)")
         return 0
+    if args.action == "recover":
+        return _recover(ws.queue, args, out)
     raise AssertionError(args.action)  # pragma: no cover
+
+
+def _recover(queue: EscalationQueue, args, out: Out) -> int:
+    written = queue.recover(args.id, args.reviewer)
+    if written:
+        out(f"{args.id}: audit record completed ({', '.join(written)}); recovered by "
+            f"{args.reviewer!r}. Nothing else changed.")
+    else:
+        out(f"{args.id}: nothing to recover; its audit records are complete")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -261,6 +274,10 @@ def build_parser() -> argparse.ArgumentParser:
     reconcile.add_argument("--outcome", required=True, choices=["succeeded", "failed"])
     reconcile.add_argument("--reviewer", required=True)
     reconcile.add_argument("--evidence", required=True)
+    recover = rsub.add_parser("recover", help="complete the audit record of an interrupted "
+                              "decision, authorization or reconciliation (never re-runs anything)")
+    recover.add_argument("id")
+    recover.add_argument("--reviewer", required=True)
 
     audit = sub.add_parser("audit", help="audit log tools")
     audit.add_argument("action", choices=["verify"])
@@ -268,6 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None, out: Out = print) -> int:
+    safe_console()
     args = build_parser().parse_args(argv)
     try:
         settings = load_settings()
@@ -300,6 +318,11 @@ def main(argv: list[str] | None = None, out: Out = print) -> int:
             return cmd_verdicts(ws, out)
         return cmd_review(ws, args, out)
     except (QueueError, AuditError, GuardrailInfrastructureError, OSError) as exc:
+        incomplete = incomplete_cause(exc)
+        if incomplete is not None:
+            print(f"INCOMPLETE (state saved, audit record missing): {incomplete}",
+                  file=sys.stderr)
+            return 1
         print(f"Refused (failing closed): {exc}", file=sys.stderr)
         return 1
 

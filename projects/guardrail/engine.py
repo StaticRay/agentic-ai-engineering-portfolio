@@ -197,11 +197,64 @@ def _kind_of(outcome: ValidationOutcome) -> FailureKind | None:
     return FailureKind.INTERNAL if outcome.internal_error else FailureKind.VALIDATION
 
 
-def _schema_errors(exc: ValidationError) -> tuple[str, ...]:
-    # Only location, type and message. Never echo the rejected input value.
-    return tuple(
-        f"{'.'.join(str(p) for p in err['loc']) or '<root>'}: {err['msg']}" for err in exc.errors()
-    )
+MAX_REPORTED_ERRORS = 10
+MAX_ERROR_CHARS = 200
+# Pydantic error types whose message can quote part of the input.
+_MESSAGE_QUOTES_INPUT = frozenset({"union_tag_invalid"})
+
+
+def _field_names(model: type) -> frozenset[str]:
+    """Every field name of a Pydantic model and of the models nested in its annotations."""
+    names: set[str] = set()
+    stack, seen = [model], set()
+    while stack:
+        current = stack.pop()
+        if current in seen or not hasattr(current, "model_fields"):
+            continue
+        seen.add(current)
+        for name, info in current.model_fields.items():
+            names.add(name)
+            if info.alias:
+                names.add(info.alias)
+            pending = [info.annotation]
+            while pending:
+                tp = pending.pop()
+                if isinstance(tp, type) and hasattr(tp, "model_fields"):
+                    stack.append(tp)
+                pending.extend(getattr(tp, "__args__", ()) or ())
+    return frozenset(names)
+
+
+def _safe_location(loc: tuple, data: Any, trusted: frozenset[str]) -> str:
+    """Show only trusted names. A key that came from the model's output and is not a schema
+    field name is replaced (P5-R2, FR-03); locations Pydantic generates itself are kept."""
+    parts, node = [], data
+    for part in loc:
+        if isinstance(node, dict) and isinstance(part, str) and part in node:
+            parts.append(part if part in trusted else "<unexpected key>")
+            node = node[part]
+        elif isinstance(node, list) and isinstance(part, int) and 0 <= part < len(node):
+            parts.append(str(part))
+            node = node[part]
+        else:
+            parts.append(str(part))
+            node = None
+    return ".".join(parts) or "<root>"
+
+
+def _schema_errors(exc: ValidationError, data: Any, model: type) -> tuple[str, ...]:
+    """Location and message only, never the rejected value or a model-chosen key name, and at
+    most ``MAX_REPORTED_ERRORS`` of ``MAX_ERROR_CHARS`` each (P5-R2, FR-03)."""
+    trusted = _field_names(model)
+    errors = exc.errors(include_url=False)
+    shown = [
+        f"{_safe_location(tuple(err['loc']), data, trusted)}: "
+        f"{err['type'] if err['type'] in _MESSAGE_QUOTES_INPUT else err['msg']}"[:MAX_ERROR_CHARS]
+        for err in errors[:MAX_REPORTED_ERRORS]
+    ]
+    if len(errors) > MAX_REPORTED_ERRORS:
+        shown.append(f"... and {len(errors) - MAX_REPORTED_ERRORS} more schema error(s)")
+    return tuple(shown)
 
 
 def _guarded(stage: Stage, fn: Callable[[], Any], expected: tuple[type[Exception], ...] = ()):
@@ -265,7 +318,7 @@ class Guardrail:
             value = _guarded(Stage.SCHEMA, lambda: c.model.model_validate(data),
                              (ValidationError,))
         except ValidationError as exc:
-            return fail(Stage.SCHEMA, *_schema_errors(exc))
+            return fail(Stage.SCHEMA, *_schema_errors(exc, data, c.model))
 
         problems = _guarded(Stage.SEMANTIC, lambda: [
             f"{r.name}: {msg}" for r in c.rules if (msg := r.check(value, context))])

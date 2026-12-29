@@ -220,11 +220,22 @@ class Desk:
                 raise DecisionError(f"{op_id}: the order record and the gateway record disagree; "
                                     "left unresolved for manual investigation")
         if op is not None and op["state"] == "STARTED":
-            try:
-                self.ledger.reconcile(op_id, outcome, evidence)
+            try:  # every ledger check also runs before anything is written
+                self.ledger.check_reconcile(op_id, outcome)
             except ValueError as exc:
                 raise DecisionError(str(exc)) from exc
-        return self.queue.reconcile(item_id, outcome, reviewer, evidence)
+
+        def settle_ledger() -> None:
+            if op is not None and op["state"] == "STARTED":
+                try:
+                    self.ledger.reconcile(op_id, outcome, evidence)
+                except ValueError as exc:
+                    raise DecisionError(str(exc)) from exc
+
+        # The queue writes its intent audit record first, then settles the ledger, then saves
+        # its own state (P5-R2, FR-01): an unavailable audit log changes neither layer.
+        return self.queue.reconcile(item_id, outcome, reviewer, evidence,
+                                    before_state_change=settle_ledger)
 
     def client_for(self, ticket_id: str) -> MockLLMClient:
         scripted = self.responses.get(ticket_id)

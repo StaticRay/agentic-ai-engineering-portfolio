@@ -13,7 +13,10 @@ How an AI output becomes an action, and what stops it becoming two.
 
 Both executable kinds then follow the same steps:
 
-1. The item must be in its ready state (AUTHORIZED or APPROVED) and bound to its stored output.
+1. The item must be in its ready state (AUTHORIZED or APPROVED) and bound to its stored output,
+   and the verified audit log must hold the completion record of that authorization or
+   approval, with an evidence hash that matches the item as stored now (P5-R2). The ready state
+   alone is not enough.
 2. Current context is read from the trusted source (the context resolver).
 3. The stored output is re-evaluated through **every** stage. A hard failure means BLOCKED.
 4. The current binding (output, contract, policy, context, risk reasons) is compared with the
@@ -64,13 +67,18 @@ Conversely, the business layer cannot tell whether a given approval was already 
 
 | Failure | Queue item | Ledger | Next step |
 |---|---|---|---|
+| audit intent fails at authorize, decide or reconcile | unchanged; refused | untouched | fix storage, run it again |
+| audit completion fails after the queue save | saved but incomplete; not executable | untouched (decide, authorize) or settled (reconcile) | fix storage, `review recover` |
 | audit or queue write fails before EXECUTING | still ready; action not invoked | untouched | fix storage, execute again |
 | ledger unreadable or unwritable before the side effect | EXECUTION_FAILED | untouched | fix the ledger; the batch stopped |
 | timeout or error after the side effect | OUTCOME_UNKNOWN | STARTED, effect recorded | reconcile from downstream evidence |
 | ledger write fails during or after the side effect | OUTCOME_UNKNOWN | STARTED; the effect may be unrecorded | reconcile; the batch stopped |
 | process dies during the action | EXECUTING | STARTED | reconcile |
 
-DeskFlow's `review reconcile` settles both layers, the business ledger first and then the queue.
+DeskFlow's `review reconcile` settles both layers: it writes the reconciliation intent to the
+audit log, then settles the business ledger, then the queue, then writes the completion record.
+If the intent cannot be written, neither layer changes. A shared audit failure during a batch
+stops the rest of the batch, as any shared failure does.
 The mock gateway's own effect record is the authoritative evidence, and the person's claim must
 agree with it:
 
@@ -81,8 +89,8 @@ agree with it:
   disagree, both outcomes are refused and the operation stays STARTED, blocking new attempts, for
   manual investigation. The tool has no repair command.
 
-Every check runs before either layer changes, so a refused or invalid claim changes nothing and
-writes no audit record. Reconciliation never re-runs or reverses anything: a completed refund is
+Every check runs before either layer changes and before the intent record, so a refused or
+invalid claim changes nothing and writes no audit record. Reconciliation never re-runs or reverses anything: a completed refund is
 never undone. If a reconciliation is interrupted after the ledger and before the queue, repeating
 it with the same outcome finishes the queue, and the opposite outcome is refused. A refund the
 ledger has marked COMPLETED can never be repeated, even while the queue item is unsettled.

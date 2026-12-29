@@ -137,9 +137,22 @@ class OperationLedger:
         duplicate a side effect that already happened. Nothing is ever reversed here. A refused
         claim changes nothing: the operation stays STARTED and keeps blocking new attempts.
         """
+        data = self.read()
+        op, effects = self._reconcile_checked(data, op_id, outcome)
+        op["state"] = "COMPLETED" if outcome == "succeeded" else "FAILED"
+        op["result"] = effects[-1]["effect"] if outcome == "succeeded" else None
+        op["note"] = f"reconciled: {evidence}"
+        self._write(data)
+        return op["state"]
+
+    def check_reconcile(self, op_id: str, outcome: str) -> None:
+        """Raise ``ValueError`` if ``reconcile`` would refuse this claim. Writes nothing."""
+        self._reconcile_checked(self.read(), op_id, outcome)
+
+    @staticmethod
+    def _reconcile_checked(data: dict, op_id: str, outcome: str) -> tuple[dict, list]:
         if outcome not in ("succeeded", "failed"):
             raise ValueError(f"unknown outcome {outcome!r}")
-        data = self.read()
         op = data["operations"].get(op_id)
         if op is None or op["state"] != "STARTED":
             raise ValueError(f"{op_id} is not awaiting reconciliation")
@@ -149,11 +162,7 @@ class OperationLedger:
         if outcome == "failed" and effects:
             raise ValueError(f"the gateway recorded the side effect of {op_id}; it cannot be "
                              "marked failed (reconcile it as succeeded)")
-        op["state"] = "COMPLETED" if outcome == "succeeded" else "FAILED"
-        op["result"] = effects[-1]["effect"] if outcome == "succeeded" else None
-        op["note"] = f"reconciled: {evidence}"
-        self._write(data)
-        return op["state"]
+        return op, effects
 
     # ---------------------------------------------------------------- queries
     def operation_for_key(self, key: str) -> str | None:

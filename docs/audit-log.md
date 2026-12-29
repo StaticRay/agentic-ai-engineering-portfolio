@@ -41,10 +41,22 @@ or write-once storage. They are out of scope for this portfolio.
 - DeskFlow writes all four of its Guardrails, its queue and its execution records into **one**
   shared log. Its business store and operation ledger are separate JSON files protected by a
   corruption checksum, not by the hash chain.
-- The writer refuses to append to a log that fails verification. It fails closed rather than extending a broken chain.
+- Opening a writer verifies the log, and a writer refuses to open a log that fails verification:
+  it fails closed rather than extending a broken chain. An open writer does not re-verify the
+  file before each append; it relies on being the only writer.
+- **Failed writes (P5-R2).** The writer advances its sequence number and head hash only after
+  the record is written, flushed and `fsync`ed. If the file cannot even be opened, nothing was
+  written and the writer stays usable. If a failure happens after that, the record may or may
+  not be in the file, so the writer marks itself unusable and refuses every further append; the
+  write is never retried. Reopening verifies the file: a complete record is continued from, and
+  a torn final line fails verification and has to be removed by hand before the log is used
+  again. No durability is claimed beyond what `fsync` on the local file system provides.
+- Records hold IDs, hashes, stages, reasons, reviewer names and notes. Guardrail's stored
+  validation errors use trusted schema field names and fixed categories, never key names the
+  model chose; rule messages can quote values that passed schema validation. Accepted AI output
+  is stored in the escalation queue, not in the log.
 - Timestamps come from the local clock and are not independently trusted.
-- Records hold IDs, hashes, stages, reasons, reviewer names and notes. With real data these could
-  include personal information. No encryption, access control or retention policy is implemented.
+- With real data these records could include personal information. No encryption, access control or retention policy is implemented.
 
 ## Events
 
@@ -54,12 +66,13 @@ or write-once storage. They are out of scope for this portfolio.
 | `guardrail.attempt` | one model response was validated (stage, verdict, output hash, errors) |
 | `guardrail.provider_error` | the provider failed (error type and whether it is shared) |
 | `guardrail.verdict` | the final verdict of a run, including the failure kind |
-| `escalation.created`, `escalation.decided` | a review item was created or decided |
+| `escalation.created` | a review item was created |
+| `escalation.decision_requested`, `escalation.decided` | intent and completion of a human decision (same transition id and evidence hash) |
 | `escalation.superseded`, `escalation.blocked` | an approval or authorization was replaced or blocked |
-| `execution.authorized` | an automatic authorization (`AUTO-nnnn`) was recorded |
+| `execution.authorization_requested`, `execution.authorized` | intent and completion of an automatic authorization (`AUTO-nnnn`) |
 | `execution.requested` | written before EXECUTING is persisted and the action runs |
 | `execution.executed`, `execution.outcome_unknown`, `execution.execution_failed` | the action's final state |
-| `execution.reconciled` | a person recorded the real outcome of an uncertain execution |
+| `execution.reconcile_requested`, `execution.reconciled` | intent and completion of a person recording the real outcome of an uncertain execution |
 
 ## When the log cannot be written
 
@@ -67,3 +80,11 @@ Guardrail treats an audit failure as a reason not to act. If the record that mus
 action cannot be written, the action is not invoked. If a write fails after an action has already
 run, Guardrail reports the missing record as an error. It never claims a record was written when
 it was not.
+
+For a decision, an automatic authorization or a reconciliation, a failed *intent* record means
+nothing changed. A failed *completion* record means the state was saved but is incomplete and
+not executable; the CLI says so with exit status 1. `review recover` later appends the missing
+completion record, with actor `recovery:<reviewer>` and `recovered: true` in its data, and only
+when the matching intent is in the log. Execution looks up the completion record in the
+verified log and refuses an authorization without matching evidence. See
+[Guardrail's authorization evidence](../projects/guardrail/README.md#authorization-evidence).

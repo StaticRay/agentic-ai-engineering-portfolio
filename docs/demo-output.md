@@ -71,7 +71,7 @@ T-1007  ESCALATE  yes        yes        rejected  no
 Pending escalations: ESC-0001
 Next: guardrail review show <ID>; then guardrail review decide <ID> --decision approve|reject|resolve --reviewer "Your Name"
 
-Audit log VALID: 33 records, head b7d84a8b70b01586...
+Audit log VALID: 37 records, head 1979dc45bb7fca2d...
 ```
 
 ## DeskFlow
@@ -135,5 +135,5 @@ Summary
   outcome unknown (unresolved): 0  reconciled by a person: 1
   business operations: 5; simulated side effects: 5 (deskflow operations)
 
-Audit log VALID: 107 records, head 7d4177ba27f897f8...  (verify: deskflow audit verify)
+Audit log VALID: 115 records, head 8801d7e385adf2fc...  (verify: deskflow audit verify)
 ```

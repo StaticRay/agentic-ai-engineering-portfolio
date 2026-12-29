@@ -13,7 +13,8 @@ Kept current at every milestone.
 
 - The GitHub Actions workflow (`.github/workflows/ci.yml`) has **not yet run on GitHub**.
 - Python 3.11, 3.12 and 3.13 compatibility is **unverified** until CI runs. Local testing used Python 3.14.
-- No independent secret scanner (for example gitleaks) has been run yet.
+- gitleaks 8.30.1 has been run locally on the files and the full Git history (0 findings), during
+  the AI-assisted reviews. It has not been run by an independent reviewer or in CI.
 - No independent source-code QA has been done yet.
 - The Mermaid diagrams have not been rendered, locally or on GitHub. They were checked against
   the code, and `scripts/check_links.py` checks their basic structure only.
@@ -58,8 +59,24 @@ Nothing in this repository claims:
   See [execution-lifecycle.md](execution-lifecycle.md#crash-windows).
 - DeskFlow's operation ledger keeps every key used for a completed operation as an alias of that
   operation. The demo leaves exactly one such alias, `demo-safety-check:T-2004`.
-- Guardrail queue file format 3 (P3) reads P2's format 2 files, but the upgrade is **one-way**:
-  after the next write, P2 code can no longer read the file. Downgrade is not supported.
+- Guardrail queue file format 4 (P5-R2) reads formats 2 and 3, but the upgrade is **one-way**:
+  after the next write, older code can no longer read the file. Downgrade is not supported.
+  An item from an earlier format that is already APPROVED or AUTHORIZED has no audit evidence,
+  so it is refused at execution rather than grandfathered; PENDING items are unaffected.
+- An approval, automatic authorization or reconciliation is executable or settled only with its
+  audit completion record ([authorization evidence](../projects/guardrail/README.md#authorization-evidence)).
+  The queue and the audit log are separate local files written in sequence, not atomically. An
+  interrupted transition is reported as incomplete, refused at execution and completed by hand
+  with `review recover`; nothing repairs it automatically. The evidence hash is a consistency
+  check, not a signature. Each execution re-reads and verifies the whole audit log to find
+  its evidence, so the cost grows with the log; acceptable for a demo, not for a large log.
+- An audit writer that fails part-way through a write refuses all further appends until the log
+  is reopened and verified. A torn final record must be removed by hand. No durability is
+  claimed beyond `fsync` on the local file system.
+- Guardrail's validation errors (repair prompts, audit log, queue) show trusted schema field
+  names and fixed categories, never key names the model invented, and are capped at 10 errors
+  of 200 characters. Business-rule messages can quote values that passed schema validation, and
+  an accepted AI output is stored in full in the queue.
 - Authorization-level idempotency (one invocation per queue item) and business-level
   idempotency (DeskFlow's ledger) are separate layers. Neither one alone is an exactly-once
   guarantee.

@@ -10,12 +10,12 @@ audit or a certification.
 
 | Evidence | Result | Reproduce |
 |---|---|---|
-| Automated test suite | **485 passed**, network access blocked | `pytest` |
+| Automated test suite | **541 passed**, network access blocked | `pytest` |
 | Lint | clean | `ruff check .` |
 | Guardrail adversarial corpus | **47 cases**: 43 REJECT, 4 ESCALATE, **0 PROCEED** | `pytest tests/guardrail/test_guardrail_negative_corpus.py` |
 | DeskFlow negative fixtures | **20 cases**: 18 REJECT, 2 ESCALATE, **0 PROCEED**, 0 side effects | `pytest tests/deskflow/test_deskflow_negatives.py` |
 | P3 acceptance criteria A1–A18 | 18 of 18 passed at P3 closure | the DeskFlow and Guardrail test files named in each criterion |
-| Safeguard-removal experiments (local) | every removal detected: 20 historical, then 23 more in P5 and P5-R1 (see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
+| Safeguard-removal experiments (local) | every removal detected: 78 distinct removals, run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes; see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
 | Deterministic demos | stdout and all state files byte-identical across clean directories | run `deskflow --fixed-clock demo --reset` twice in two directories and compare |
 | Documented demo output | [demo-output.md](demo-output.md) matches a fresh run byte for byte | `python scripts/demo_output.py --check`; also in `pytest` |
 | Offline operation | the demos run with network functions disabled | `pytest` blocks sockets for every test |
@@ -24,6 +24,7 @@ audit or a certification.
 | Checkout line endings | `.gitattributes` makes every checkout use LF. A checkout with `core.autocrlf=true` (the Git for Windows default) keeps the demo output page LF, so the exact check still passes. | `pytest tests/test_repo_portability.py` |
 | Fresh-clone install | at the P3 commit: a non-editable install from a fresh clone passed the full suite, lint and every documented command | `git clone`, `pip install .`, `pytest` |
 | Sensitive-information scans | 0 findings in the files and the full Git history, including a private term list supplied by file | `python scripts/scan_sensitive.py --history` |
+| Secret scan with gitleaks 8.30.1 (checksum-verified binary) | 0 leaks in the files and the full Git history; run during the AI-assisted reviews, not independently | `gitleaks dir .` and `gitleaks git .` (gitleaks is not part of the repository) |
 
 ### Safeguard-removal experiments
 
@@ -66,6 +67,21 @@ checks. At P5-R1 all 43 removals were run again, and every one was detected.
 The P5 pass was AI-assisted and ran in the same development environment as the implementation.
 It is not an independent review.
 
+A later review ran in a **separate Claude Code session**: the same model family, on the same
+machine, with access to the same persistent project memory. It is therefore not independent
+either. It found that a saved decision or authorization could execute with no audit record of
+it, plus four smaller defects (console encoding, model-chosen key names in diagnostics, audit
+writer state after a failed write, and an untested sequence-number check). P5-R2 fixed these.
+Its 22 removal experiments were run again after the fixes, and all 22 were detected. Ten of
+them repeat an earlier removal exactly or with the same effect, so they add 12 distinct ones; three
+needed adjustments that are described in the private P5-R2 report (a result-parsing fix, an
+anchor that became ambiguous, and adding the new sequence-number test file to the run). P5-R2
+added 25 removals of its own fixes, all detected, and all 43 earlier removals (41 distinct)
+were run again and detected. In total that is 78 distinct removals. Two of the 43 needed attention: one anchor became ambiguous and was narrowed to
+the same code, and one removal (DeskFlow's own reconciliation input check) was masked by the
+queue's check, which now runs first, until a test was added that covers DeskFlow's check as a
+separate layer.
+
 The removal scripts are development tooling and are not part of the repository. The
 [case study](../case-studies/human-directed-ai-development.md) explains why these checks were required.
 
@@ -75,7 +91,6 @@ The removal scripts are development tooling and are not part of the repository. 
 |---|---|
 | Python 3.11, 3.12, 3.13 | **untested.** Packaging allows 3.11+, but only 3.14 has run. |
 | GitHub Actions CI | **has not run.** `.github/workflows/ci.yml` (Python 3.11–3.13, tests, lint, scan) exists but has never executed on GitHub. |
-| Independent secret scan (gitleaks) | **not run** |
 | Independent source-code QA | **not done** |
 | Mermaid diagrams on GitHub | **not verified.** The diagrams were checked against the code, and the link checker confirms their basic structure, but they have not been rendered locally or on GitHub. Rendering is to be checked on GitHub before public release. |
 | Candidate competency exercises | **not complete.** Michael's hands-on exercises for each milestone have not been completed yet. |

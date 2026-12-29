@@ -29,6 +29,7 @@ from guardrail.escalation import QueueError, State
 from guardrail.review import ActionRefused
 from portfolio_core.audit import AuditError, verify_log
 from portfolio_core.config import ConfigError, load_settings
+from portfolio_core.console import incomplete_cause, safe_console
 
 from deskflow.pipeline import STATE_FILES, BatchStop, Desk, TicketOutcome, run_batch
 from deskflow.storage import SharedStorageError
@@ -212,6 +213,14 @@ def cmd_review(desk: Desk, args, out: Out) -> int:
         state = desk.reconcile(args.id, args.outcome, args.reviewer, args.evidence)
         out(f"{args.id} -> {state} (reconciled by {args.reviewer!r}; nothing was re-run)")
         return 0
+    if args.action == "recover":
+        written = desk.queue.recover(args.id, args.reviewer)
+        if written:
+            out(f"{args.id}: audit record completed ({', '.join(written)}); recovered by "
+                f"{args.reviewer!r}. Nothing else changed.")
+        else:
+            out(f"{args.id}: nothing to recover; its audit records are complete")
+        return 0
     raise AssertionError(args.action)  # pragma: no cover
 
 
@@ -250,12 +259,17 @@ def build_parser() -> argparse.ArgumentParser:
     reconcile.add_argument("--outcome", required=True, choices=["succeeded", "failed"])
     reconcile.add_argument("--reviewer", required=True)
     reconcile.add_argument("--evidence", required=True)
+    recover = rsub.add_parser("recover", help="complete the audit record of an interrupted "
+                              "decision, authorization or reconciliation (never re-runs anything)")
+    recover.add_argument("id")
+    recover.add_argument("--reviewer", required=True)
     sub.add_parser("operations", help="business operation ledger and side effects")
     sub.add_parser("audit", help="audit log tools").add_argument("action", choices=["verify"])
     return parser
 
 
 def main(argv: list[str] | None = None, out: Out = print) -> int:
+    safe_console()
     args = build_parser().parse_args(argv)
     try:
         settings = load_settings()
@@ -288,6 +302,11 @@ def main(argv: list[str] | None = None, out: Out = print) -> int:
         return 3
     except (QueueError, AuditError, GuardrailInfrastructureError, SharedStorageError,
             OSError) as exc:
+        incomplete = incomplete_cause(exc)
+        if incomplete is not None:
+            print(f"INCOMPLETE (state saved, audit record missing): {incomplete}",
+                  file=sys.stderr)
+            return 1
         print(f"Refused (failing closed): {exc}", file=sys.stderr)
         return 1
 

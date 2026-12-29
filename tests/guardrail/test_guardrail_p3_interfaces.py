@@ -525,4 +525,4 @@ def test_real_p2_format_queue_loads_and_executes(tmp_path):
     res = execute_approved(queue, guard, "ESC-0002", HIGH, gw.issue)
     assert res.executed and len(gw.calls) == 1
     written = json.loads((tmp_path / "escalations.json").read_text(encoding="utf-8"))
-    assert written["format"] == FORMAT_VERSION == 3  # re-written as format 3 (one-way)
+    assert written["format"] == FORMAT_VERSION == 4  # re-written as format 4 (one-way, P5-R2)

@@ -11,7 +11,10 @@ Two entry points share one execution core:
 The core follows these steps:
 
 1. The item must have the right kind and state (APPROVED or AUTHORIZED), and its decision or
-   authorization must be bound to the item's binding.
+   authorization must be bound to the item's binding. The state alone is not enough (P5-R2,
+   FR-01): the verified audit log must hold the decision's or authorization's completion record,
+   bound to the item as stored now. Otherwise ``AuthorizationEvidenceError`` refuses, and nothing
+   changes.
 2. The Guardrail is chosen by the item's stored contract name from a trusted
    ``GuardrailRegistry`` (G2). AI output never chooses the contract.
 3. The current context comes from the caller, or from a ``context_resolver`` called now (G3).
@@ -68,6 +71,7 @@ from guardrail.engine import (
 )
 from guardrail.escalation import (
     MAX_AUTO_SUPERSESSIONS,
+    AuditIncompleteError,
     DecisionError,
     EscalationItem,
     EscalationQueue,
@@ -269,6 +273,8 @@ def _guard_infrastructure(fn: Callable[[], ExecutionResult]) -> ExecutionResult:
     """Classify shared failures by exception type. DecisionError (misuse) passes through."""
     try:
         return fn()
+    except AuditIncompleteError as exc:  # a state WAS saved: say so, never "unavailable" only
+        raise GuardrailAuditError(str(exc)) from exc
     except AuditError as exc:
         raise GuardrailAuditError(f"audit unavailable ({type(exc).__name__})") from exc
     except (QueueCorruptedError, OSError) as exc:
@@ -309,6 +315,7 @@ def _execute_core(queue: EscalationQueue, registry: GuardrailRegistry, item_id: 
     guardrail = registry.get(item.contract)
     if not _bound(item):
         raise DecisionError(f"{item_id} has no approval bound to a stored output")
+    queue.require_authorization_evidence(item_id)  # before anything may change
     if item.raw_sha256 != item.binding.get("output_sha256"):
         reason = "stored output does not match the approved output"
         queue.block(item_id, reason)

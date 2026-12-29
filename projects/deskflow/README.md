@@ -135,6 +135,13 @@ The ledger (`operations.json`) behaves as follows:
 Nothing is re-run or reversed, and a refused claim changes nothing. Details are in
 [execution-lifecycle.md](../../docs/execution-lifecycle.md#crash-windows).
 
+**Audit evidence.** Automatic authorizations, human decisions and reconciliations are recorded
+as an audit intent before the queue changes and a completion record after. An item without its
+completion record cannot execute, and the CLI reports an interrupted one as `INCOMPLETE` with
+exit status 1; `deskflow review recover ID --reviewer NAME` completes the record once the audit
+storage works again. See
+[Guardrail's authorization evidence](../guardrail/README.md#authorization-evidence).
+
 The tests count the two layers separately: how often Guardrail invoked an action, and how many
 side effects happened.
 
@@ -187,7 +194,9 @@ AUTO-0002's own execution key, which is refused with `IdempotencyConflict`.
 - Synthetic data, mock AI and simulated actions only. No real payment, email, CRM or helpdesk is
   contacted, and live model behaviour is untested.
 - Single process, local JSON files, no locking. The checksums detect corruption only, not
-  deliberate edits. The audit log is tamper-evident, not tamper-proof.
+  deliberate edits. The audit log is tamper-evident, not tamper-proof. The queue, the ledger
+  and the audit log are separate files written one after another, never atomically together;
+  an interrupted transition is detected and left unexecutable, and repair is manual.
 - Reviewer names are self-asserted. There is no authentication or authorization. A reviewer name
   must be 1-64 printable characters after trimming. Notes and reconciliation evidence are limited
   to 1,000 characters. Longer or invalid input is refused before anything changes; it is never

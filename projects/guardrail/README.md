@@ -75,8 +75,13 @@ No model, network or payment system is used.
 | risk | review thresholds, plus heuristic screening of free text | ESCALATE |
 
 Retries are bounded by `PORTFOLIO_MAX_RETRIES` (0-5, default 2). A repair prompt lists the
-validation errors but never echoes the rejected output. When retries run out the verdict is
-REJECT and nothing is queued: an invalid output contains nothing a person could approve.
+validation errors but never echoes the rejected output. Errors name only trusted schema field
+names; a key the model invented appears as `<unexpected key>`, a duplicate key and unexpected
+tool arguments are reported by count and category, and at most 10 errors of up to 200
+characters are listed (P5-R2). The same messages are what the audit log and the queue keep.
+Rule messages can still quote values that passed schema validation, such as an amount. When
+retries run out the verdict is REJECT and nothing is queued: an invalid output contains
+nothing a person could approve.
 
 ### Three kinds of "no"
 
@@ -116,7 +121,8 @@ If the audit log or the queue cannot be written, `run()` returns REJECT with
   - The file carries a SHA-256 over its items, and each item's output and binding are hashed.
     These checksums are **corruption detection**. They do not stop deliberate tampering,
     because anyone who can edit the file can recompute them. A mismatch fails closed.
-  - Each item can be decided once only, and every decision is audited.
+  - Each item can be decided once only. A decision is executable only with its audit
+    evidence (see [authorization evidence](#authorization-evidence) below).
   - The states and transitions are listed below.
 - **D5, stale approvals (P2-R1):** if anything the reviewer saw has changed when execution is
   attempted, the approval is superseded and one fresh review is created automatically.
@@ -237,14 +243,46 @@ item are refused and never create a second replacement.
 | EXECUTING or OUTCOME_UNKNOWN | EXECUTED or EXECUTION_FAILED | human reconciliation with evidence |
 
 Every other transition is refused. Nothing ever returns to APPROVED or PENDING. Each transition
-is appended to the item's `history` and to the audit log.
+is appended to the item's `history` and recorded in the audit log, in two steps for the
+transitions described next.
 
 The action receives a stable idempotency key, `ESC-nnnn:<first 16 hex of the binding hash>` (or `AUTO-nnnn:...` for automatic items).
+
+### Authorization evidence
+
+A human decision, an automatic authorization and a reconciliation are each written in three
+steps (P5-R2):
+
+1. an *intent* audit record (`escalation.decision_requested`, `execution.authorization_requested`
+   or `execution.reconcile_requested`) with a transition id and an evidence hash;
+2. the queue save;
+3. a *completion* record (`escalation.decided`, `execution.authorized` or
+   `execution.reconciled`) with the same transition id and hash.
+
+The evidence hash covers the item id and kind, the contract and policy identity, the binding
+hash, the transition id, the decision or outcome, the reviewer and note, and the time.
+Execution requires a completion record in a log that verifies, whose hash matches the item as
+stored now. APPROVED or AUTHORIZED alone is not executable: a missing, mismatched or foreign
+record refuses execution, and a log that fails verification fails closed.
+
+If the intent cannot be written, nothing changes and the command reports a refusal. If the
+completion cannot be written, the new state is saved but **incomplete**: the CLI reports
+`INCOMPLETE (state saved, audit record missing)` with exit status 1, and the item cannot execute.
+After the audit storage is fixed, `review recover ID --reviewer NAME` appends the missing
+completion record, but only when the matching intent exists. It never changes the queue, never
+runs an action, and does nothing on a complete item. An intent with no saved transition is
+only an attempt: it authorizes nothing.
+
+Items saved by an earlier format (queue format before 4) that are already APPROVED or
+AUTHORIZED have no evidence. They are refused, not grandfathered; a person decides afresh on a
+new item. PENDING items from earlier formats get full evidence when decided.
 
 ### Crash windows and reconciliation
 
 | Failure point | What happens | What you do |
 |---|---|---|
+| audit intent fails at decide or reconcile | nothing changes; refused | fix the audit storage, run the command again |
+| audit completion fails after the save | state saved but incomplete; not executable | fix the storage, then `review recover` |
 | audit write fails before execution | action not invoked; item stays APPROVED | fix the audit storage, run `execute` again |
 | persisting EXECUTING fails | action not invoked; item stays APPROVED | fix the storage, run `execute` again |
 | action raises | item becomes OUTCOME_UNKNOWN; never retried | check the downstream system, then `reconcile` |
@@ -292,6 +330,11 @@ access control, retention or deletion policy. A real deployment would need data 
   guarantee. The checksums detect corruption only: someone with write access can recompute them.
   The audit log is tamper-*evident*, not tamper-*proof*. See the
   [audit-log threat model](../../docs/audit-log.md).
+- **Audit evidence is consistency checking, not proof.** The queue and the audit log are two
+  local files written one after the other. The two-step records make an interrupted transition
+  visible and keep it unexecutable; they do not make the two writes atomic, and repair is a
+  manual `review recover`. The evidence hash is not a signature: someone who can write both
+  files can forge a matching pair.
 - **No exactly-once execution.** See the crash windows above.
 - **A time-of-check to time-of-use window remains.** Revalidation happens immediately before the
   action, but the business context can still change between that check and the downstream
