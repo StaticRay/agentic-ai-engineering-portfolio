@@ -10,12 +10,12 @@ audit or a certification.
 
 | Evidence | Result | Reproduce |
 |---|---|---|
-| Automated test suite | **649 passed**, network access blocked | `pytest` |
+| Automated test suite | **697 passed**, network access blocked | `pytest` |
 | Lint | clean | `ruff check .` |
 | Guardrail adversarial corpus | **47 cases**: 43 REJECT, 4 ESCALATE, **0 PROCEED** | `pytest tests/guardrail/test_guardrail_negative_corpus.py` |
 | DeskFlow negative fixtures | **20 cases**: 18 REJECT, 2 ESCALATE, **0 PROCEED**, 0 side effects | `pytest tests/deskflow/test_deskflow_negatives.py` |
 | P3 acceptance criteria A1–A18 | 18 of 18 passed at P3 closure | the DeskFlow and Guardrail test files named in each criterion |
-| Safeguard-removal experiments (local) | 88 distinct removals up to P5-R3, all detected; P5-R4 added 33 (all detected) and repeated 76 of the 88 (all detected). Of three further redundant checks, one removal is **not** detected (see below). At P5-R2, 78 were run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes); P5-R3 added 10 for its own fixes and repeated 38 earlier ones (see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
+| Safeguard-removal experiments (local) | 88 distinct removals up to P5-R3, all detected; P5-R4 added 33 (all detected) and repeated 76 of the 88 (all detected). Of three further redundant checks, one removal is **not** detected (see below). P5-R5 added 23 and repeated 28 earlier ones on the changed code; all 51 are detected, 4 of them only after tests were added. At P5-R2, 78 were run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes); P5-R3 added 10 for its own fixes and repeated 38 earlier ones (see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
 | Deterministic demos | stdout and all state files byte-identical across clean directories | run `deskflow --fixed-clock demo --reset` twice in two directories and compare |
 | Documented demo output | [demo-output.md](demo-output.md) matches a fresh run byte for byte | `python scripts/demo_output.py --check`; also in `pytest` |
 | Offline operation | the demos run with network functions disabled | `pytest` blocks sockets for every test |
@@ -121,6 +121,25 @@ A randomized check of short operation sequences (660 with injected write failure
 restored queue files) found no duplicate invocation and no valid authorization refused; on the
 P5-R3 code the same edited sequences produced duplicates. Like the removals, that script is not
 distributed.
+
+A fourth separate-session review, of P5-R4, had the same limits (not independent). It confirmed
+most of P5-R4 and found two gaps that needed one failed audit write and an edited queue file.
+A record completed by `review recover` lacked the fields the new checks read, so a used automatic
+output could run again. And if the creation record of a replacement review was lost, the approval it
+replaced could pay a refund although a person had rejected the replacement. It also found that the
+earlier randomized check had skipped recovered records, and that three public statements were too
+strong. P5-R5 fixed the gaps and corrected the statements. While testing, P5-R5 found two more
+defects and fixed them. If a stale automatic item was resumed after the same output had already run
+in the new context, the output ran a second time; that needed one failed save, or a crash, but no
+edit. And an id that was reused after a failed save could make a valid authorization unusable.
+
+P5-R5 added 23 removals of its own fixes and repeated 28 earlier ones whose code had changed or
+that share the same gate. Three of the 23 and one of the 28 were not detected at first; a
+test was added for each, and all 51 are now detected. The redundant check named above is still not
+detected. The other earlier removals were not repeated. The randomized check was rebuilt: it now
+compares against what really happened, not against the log, includes recovered records and edited
+supersession links, and starts half of its runs with an interrupted supersession. It is also not
+distributed. It covers Guardrail only, not DeskFlow's ledger, and it is a finite sample, not a proof.
 
 The removal scripts are development tooling and are not part of the repository. The
 [case study](../case-studies/human-directed-ai-development.md) explains why these checks were required.

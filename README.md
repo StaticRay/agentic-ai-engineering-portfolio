@@ -56,9 +56,9 @@ No API key or paid service is needed. Compare your output with the
 
 ## Verification completed so far
 
-- **649 automated tests pass locally**, on Python 3.14 only.
+- **697 automated tests pass locally**, on Python 3.14 only.
 - **67 adversarial and negative test cases** (bad, risky or manipulated AI output) produced **0 PROCEED** verdicts.
-- **Safeguard-removal experiments (local, not reproducible from this repository):** safeguards were removed one at a time and the test suite was run. At P5-R2 the tests caught all 78 distinct removals (90 experiments in overlapping sets). P5-R3 added 10 removals of its own fixes and repeated 38 earlier ones; all 48 were caught. P5-R4 added 33 and repeated 76, all caught, and tested three redundant checks separately: one of those three can still be removed without a test failing, because another check refuses the same input. Earlier gaps and their fixes are listed in the verification page. The removal scripts are not distributed. See [verification](docs/verification.md#safeguard-removal-experiments).
+- **Safeguard-removal experiments (local, not reproducible from this repository):** safeguards were removed one at a time and the test suite was run. At P5-R2 the tests caught all 78 distinct removals (90 experiments in overlapping sets). P5-R3 added 10 removals of its own fixes and repeated 38 earlier ones; all 48 were caught. P5-R4 added 33 and repeated 76, all caught, and tested three redundant checks separately: one of those three can still be removed without a test failing, because another check refuses the same input. P5-R5 added 23 and repeated 28 on the changed code; all 51 are caught, four of them only after tests were added. Earlier gaps and their fixes are listed in the verification page. The removal scripts are not distributed. See [verification](docs/verification.md#safeguard-removal-experiments).
 - **Deterministic, offline demos.** The documented output is checked byte for byte, and installs from a fresh clone have been checked.
 - **Not done yet:**
   - remote CI (GitHub Actions);

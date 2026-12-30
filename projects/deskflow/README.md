@@ -144,7 +144,9 @@ the audit storage works again. Only an approval or the automatic policy authoriz
 item executable (P5-R3): the records of a rejection never do, even if the queue file's state is
 edited. An approval that the audit log shows as used or superseded is refused too (P5-R4), before
 the ledger is asked. For example, T-2007's first approval stays dead even if the fraud flag is
-later cleared. If a reconciliation settles the ledger but the queue cannot be saved, the CLI reports
+later cleared: the withdrawal is recorded before the replacement review is saved (P5-R5), so a lost
+record of that review does not bring the approval back. This relies on an intact audit log (see
+Limitations). If a reconciliation settles the ledger but the queue cannot be saved, the CLI reports
 `INCOMPLETE (ledger settled, queue not saved)`, not a refusal; reconcile again with the outcome
 the ledger shows.
 
@@ -153,6 +155,11 @@ APPROVED item in that list may still be missing its completion record: `deskflow
 ID` shows its real state, and the
 [investigation steps](../../docs/execution-lifecycle.md#crash-windows) explain what to do. See
 [Guardrail's authorization evidence](../guardrail/README.md#authorization-evidence).
+
+An authorization can be used up without a side effect, if the audit log fails just before the action.
+DeskFlow has **no command to renew it**: after the item is reconciled as failed, the ticket stays
+`ALREADY HANDLED`. See
+[used up without running](../../docs/execution-lifecycle.md#used-up-without-running).
 
 The tests count the two layers separately: how often Guardrail invoked an action, and how many
 side effects happened.
@@ -212,7 +219,8 @@ AUTO-0002's own execution key, which is refused with `IdempotencyConflict`.
 - An edited or older queue file alone is refused by comparing it with the audit log, and the
   ledger and the business checks add a second layer against duplicates. That second layer covers
   duplicates only, not a withdrawn approval. A coordinated rollback of all four state files is
-  not detected.
+  not detected, and a step whose own audit record was lost can be undone
+  ([details](../../docs/limitations.md#by-design)).
 - Reviewer names are self-asserted. There is no authentication or authorization. A reviewer name
   must be 1-64 printable characters after trimming. Notes and reconciliation evidence are limited
   to 1,000 characters. Longer or invalid input is refused before anything changes; it is never

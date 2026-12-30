@@ -73,8 +73,9 @@ or write-once storage. They are out of scope for this portfolio.
 | `guardrail.attempt` | one model response was validated (stage, verdict, output hash, errors) |
 | `guardrail.provider_error` | the provider failed (error type and whether it is shared) |
 | `guardrail.verdict` | the final verdict of a run, including the failure kind |
-| `escalation.created` | a review item was created |
+| `escalation.created` | a review item was created (its subject, output hash, binding hash and the item it replaces) |
 | `escalation.decision_requested`, `escalation.decided` | intent and completion of a human decision (same transition id and evidence hash) |
+| `escalation.supersede_requested` | an approval or authorization is being withdrawn; written before its replacement is saved (P5-R5) |
 | `escalation.superseded`, `escalation.blocked` | an approval or authorization was replaced or blocked |
 | `execution.authorization_requested`, `execution.authorized` | intent and completion of an automatic authorization (`AUTO-nnnn`) |
 | `execution.requested` | written before EXECUTING is persisted; the action has not run, and may still be tried again |
@@ -93,7 +94,8 @@ For a decision, an automatic authorization or a reconciliation, a failed *intent
 nothing changed. A failed *completion* record means the state was saved but is incomplete and
 not executable; the CLI says so with exit status 1. `review recover` later appends the missing
 completion record, with actor `recovery:<reviewer>` and `recovered: true` in its data, and only
-when the matching intent is in the log. Execution looks up the completion record in the
+when the matching intent is in the log. Its other fields are those of a normal completion record
+(P5-R5); a field that an older intent did not record and that cannot be checked is left out. Execution looks up the completion record in the
 verified log and refuses an authorization without matching evidence, or one that a record in the
 same log shows as used, superseded, blocked or contradicted. That is a comparison of two local
 files, not tamper resistance: it catches a queue file that disagrees with the log, not a

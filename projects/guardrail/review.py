@@ -16,7 +16,9 @@ The core follows these steps:
    bound to the item as stored now, and nothing in that log may show that the authorization was
    used, replaced, blocked or contradicted since (P5-R4, NF-7). Otherwise
    ``AuthorizationEvidenceError`` refuses, and nothing changes. If an earlier supersession was
-   interrupted after its replacement was saved, it is finished here and nothing executes.
+   interrupted after its replacement was saved, it is finished here and nothing executes. If it
+   was interrupted before that, the item is still withdrawn: step 5 supersedes it even when the
+   approved context has returned (P5-R5, NF-17).
 2. The Guardrail is chosen by the item's stored contract name from a trusted
    ``GuardrailRegistry`` (G2). AI output never chooses the contract.
 3. The current context comes from the caller, or from a ``context_resolver`` called now (G3).
@@ -25,7 +27,7 @@ The core follows these steps:
    (kind UNKNOWN) naming only the exception type.
 4. **Every** stage runs again, including risk. A hard failure BLOCKS the item; no new review.
 5. The current binding is compared with the bound one. If anything differs, the item is
-   SUPERSEDED, once:
+   SUPERSEDED, once (``escalation.supersede_requested`` is audited before the replacement):
    * a human-approved item gets a fresh human review (D5);
    * an automatic item gets a fresh automatic authorization only if current policy
      independently gives PROCEED, otherwise a human review. Automatic replacement chains are
@@ -327,6 +329,7 @@ def _execute_core(queue: EscalationQueue, registry: GuardrailRegistry, item_id: 
         reason = "an interrupted supersession was completed; the replacement decides"
         queue.supersede(item_id, replacement, reason)
         return ExecutionResult(item_id, False, State.SUPERSEDED, reason, replacement)
+    withdrawn = queue.supersession_requested(item_id)  # requested, but no replacement was saved
     if item.raw_sha256 != item.binding.get("output_sha256"):
         reason = "stored output does not match the approved output"
         queue.block(item_id, reason)
@@ -360,6 +363,8 @@ def _execute_core(queue: EscalationQueue, registry: GuardrailRegistry, item_id: 
         return ExecutionResult(item_id, False, State.BLOCKED, reason,
                                failure_kind=FailureKind.INTERNAL)
     diff = changed_fields(item.binding, current)
+    if withdrawn and not diff:  # the approved context is back, but the item was withdrawn
+        diff = ["an earlier supersession was interrupted"]
     if diff:
         return _supersede(queue, item, outcome, current, diff)
 
@@ -420,11 +425,13 @@ def _supersede(queue: EscalationQueue, item: EscalationItem, outcome, current: d
             queue.block(item.id, reason)
             return ExecutionResult(item.id, False, State.BLOCKED, reason,
                                    failure_kind=FailureKind.VALIDATION)
+        queue.request_supersession(item.id, reason)  # before the replacement exists
         replacement = queue.authorize(
             agent=item.agent, subject=item.subject, raw_output=item.raw_output,
             contract=item.contract, binding=current, supersedes=item.id)
     else:
         reasons = list(outcome.risk_reasons) + [f"renewed review required ({reason})"]
+        queue.request_supersession(item.id, reason)
         replacement = queue.create(
             kind="review_decision", agent=item.agent, subject=item.subject,
             raw_output=item.raw_output, reasons=reasons, contract=item.contract,

@@ -74,6 +74,13 @@ its action started or finished, that it was superseded or blocked, a different d
 replacement the queue does not hold, or a different subject all refuse execution. This works only
 for what reached the log. Someone who can also roll back or rewrite the log is not detected.
 
+**Complete evidence (P5-R5, NF-16 / NF-17).** Creation, decision and authorization records all name
+the item's subject, output, binding and the item it replaces, and ``recover`` writes the same
+completion record as the normal path (``completion_data``). A supersession first records
+``escalation.supersede_requested`` for the old item. From then on that item can only be superseded
+or blocked, so a lost record of the replacement cannot bring it back. Where an older record lacks
+these fields, the gate refuses if it cannot rule out a replacement or an earlier use.
+
 Items written before format 4 carry no transition id; their pending items can be decided
 normally, but an APPROVED or AUTHORIZED legacy item is refused, never grandfathered.
 
@@ -93,7 +100,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -314,6 +321,14 @@ ENDING_EVENTS = frozenset({
 })
 
 
+# Records that say which item, if any, their item replaces (``supersedes``).
+LINK_EVENTS = frozenset({
+    "escalation.created", "escalation.decision_requested", "escalation.decided",
+    "execution.authorization_requested", "execution.authorized",
+})
+SUPERSEDE_REQUESTED = "escalation.supersede_requested"
+
+
 def _identity(item: EscalationItem) -> dict[str, Any]:
     binding = item.binding or {}
     # The reviewed output is bound through ``binding_sha256`` (the binding holds its hash). The
@@ -409,21 +424,77 @@ def _ended(item: EscalationItem, records: list[AuditRecord]) -> str | None:
     return f"the audit log already holds {ending.event} for it (record {ending.seq})"
 
 
-def _subject_problem(item: EscalationItem, records: list[AuditRecord], *,
-                     required: bool) -> str | None:
-    """NF-10: the subject selects the context and the target, so it must be the recorded one."""
-    named = {str(r.data["subject"]) for r in records
-             if r.data.get("id") == item.id and "subject" in r.data}
-    if named - {item.subject}:
-        return "its subject differs from the one in the audit log"
-    if required and not named:
+def recorded_identity(item: EscalationItem) -> dict[str, Any]:
+    """What an item is about: written to the log with its creation, decision and authorization."""
+    return {"subject": item.subject, "raw_sha256": item.raw_sha256,
+            "binding_sha256": item.binding_sha256, "supersedes": item.supersedes}
+
+
+_IDENTITY_LABELS = {"subject": "subject", "raw_sha256": "stored output",
+                    "binding_sha256": "binding", "supersedes": "supersession link"}
+
+
+def _identity_problem(item: EscalationItem, records: list[AuditRecord], *,
+                      fields: tuple[str, ...] = tuple(_IDENTITY_LABELS),
+                      subject_required: bool = False) -> str | None:
+    """The item must be about what its audit records say (NF-10, P5-R5: NF-16, NF-17).
+
+    The subject selects the context and the target. The supersession link says whose approval
+    the item withdrew. A record that lacks a field says nothing about it.
+    """
+    own = [r for r in records if r.data.get("id") == item.id]
+    for name in fields:
+        if any(name in r.data and r.data[name] != getattr(item, name) for r in own):
+            return f"its {_IDENTITY_LABELS[name]} differs from the one in the audit log"
+    if subject_required and not any("subject" in r.data for r in own):
         return "the audit log does not record its subject"
     return None
+
+
+def _without_abandoned(records: list[AuditRecord]) -> list[AuditRecord]:
+    """Drop authorization requests whose id was requested again later.
+
+    The request precedes the save, and an id is reused only when that save failed (or the item
+    was removed), so an earlier request does not describe the item that now has the id.
+    """
+    intent = EVIDENCE_EVENTS["authorization"][0]
+    last = {r.data.get("id"): r.seq for r in records if r.event == intent}
+    return [r for r in records if r.event != intent or last[r.data.get("id")] == r.seq]
 
 
 def evidence_sha256(item: EscalationItem, evidence_type: str) -> str | None:
     evidence = transition_evidence(item, evidence_type)
     return None if evidence is None else sha256_of(evidence)
+
+
+def completion_data(item: EscalationItem, evidence_type: str) -> dict[str, Any]:
+    """The completion record of a transition, from the item as saved.
+
+    The only constructor, used by the normal path and by ``recover`` (P5-R5, NF-16), so a
+    recovered record says everything a normal one does.
+    """
+    evidence = transition_evidence(item, evidence_type)
+    if evidence is None:
+        raise ValueError(f"{item.id} has no {evidence_type} evidence")
+    data = {"id": item.id, "transition_id": evidence["transition_id"],
+            "evidence_sha256": sha256_of(evidence)}
+    if evidence_type == "reconciliation":
+        reviewer = evidence["actor"].removeprefix("human:")
+        return {**data, "state": evidence["to_state"],
+                "outcome": "succeeded" if evidence["to_state"] == State.EXECUTED else "failed",
+                "evidence": evidence["note"].removeprefix(f"reconciled by {reviewer}: ")}
+    data |= recorded_identity(item)
+    if evidence_type == "authorization":
+        return {**data, "state": str(State.AUTHORIZED)}
+    return {**data, "decision": evidence["decision"], "note": evidence["note"],
+            "state": str(_DECISION_STATE[evidence["decision"]])}
+
+
+def _subject_may_be(subject: str, item_id: Any, records: list[AuditRecord]) -> bool:
+    """True unless the log names only other subjects for ``item_id``."""
+    named = {r.data["subject"] for r in records
+             if r.data.get("id") == item_id and "subject" in r.data}
+    return not named or subject in named
 
 
 def _now() -> datetime:
@@ -572,24 +643,62 @@ class EscalationQueue:
         caller must then finish the supersession and must not execute the item.
         """
         item = self.get(item_id)
-        records = verified_records(self.audit.path)
+        records = _without_abandoned(verified_records(self.audit.path))
         evidence_type = "authorization" if item.kind == "auto_execution" else "decision"
         replacement = self.replacement_for(item_id)
+        # The output and binding are left to the evidence hash and to revalidation (BLOCKED).
         problem = (_ended(item, records)
                    or _transition_conflict(item, evidence_type, records)
-                   or _subject_problem(item, records, required=True))
-        if problem is None and replacement is None and self._replaced_in_log(item, records):
-            problem = "the audit log records a replacement for it that the queue does not hold"
+                   or _identity_problem(item, records, fields=("subject", "supersedes"),
+                                        subject_required=True))
+        if problem is None and replacement is None:
+            problem = self._replaced_in_log(item, evidence_type, records)
         if problem is not None:
             raise AuthorizationEvidenceError(
-                f"{item_id} is {item.state}, but {problem}; its authorization is no longer valid "
-                "and it was not executed")
+                f"{item_id} is {item.state}, but {problem}; its authorization cannot be "
+                "shown to be valid, so it was not executed")
         return None if replacement is None else replacement.id
 
-    @staticmethod
-    def _replaced_in_log(item: EscalationItem, records: list[AuditRecord]) -> bool:
-        return any(r.data.get("supersedes") == item.id for r in records
-                   if r.event in ("escalation.created", "execution.authorized"))
+    def supersession_requested(self, item_id: str) -> bool:
+        """True once the log says that the item is being withdrawn (P5-R5, NF-17).
+
+        Such an item may only be superseded or blocked, even if the replacement was never saved
+        and the context is again what was approved.
+        """
+        return any(r.event == SUPERSEDE_REQUESTED and r.data.get("id") == item_id
+                   for r in verified_records(self.audit.path))
+
+    def _replaced_in_log(self, item: EscalationItem, evidence_type: str,
+                         records: list[AuditRecord]) -> str | None:
+        """Why the log shows, or cannot rule out, a replacement that the queue does not link."""
+        requested = EVIDENCE_EVENTS["authorization"][0]
+        links = [r for r in records if r.event in LINK_EVENTS and "supersedes" in r.data
+                 # a request whose item was never saved replaced nothing
+                 and (r.event != requested or r.data.get("id") in self._items)]
+        if any(r.data["supersedes"] == item.id for r in links):
+            return "the audit log records a replacement for it that the queue does not hold"
+        # Approved by P5-R5 or later: withdrawing it would have left SUPERSEDE_REQUESTED.
+        digest = evidence_sha256(item, evidence_type)
+        if any("supersedes" in r.data for r in records if r.data.get("evidence_sha256") == digest
+               and r.event == EVIDENCE_EVENTS[evidence_type][0]):
+            return None
+        # Records written before P5-R5 can lack the link: a recovered authorization, or a review
+        # whose creation record was lost. Unknown is not the same as "replaced nothing".
+        since = min((r.seq for r in records if r.data.get("evidence_sha256") == digest), default=0)
+        settled = {r.data.get("id") for r in links} | {
+            r.data.get("id") for r in records if r.seq < since} | {item.id, item.supersedes}
+        for other in self._items.values():
+            if (other.id not in settled and other.subject == item.subject
+                    and other.raw_sha256 == item.raw_sha256):
+                hint = f"; decide {other.id} first" if other.state is State.PENDING else ""
+                return f"the audit log does not record whether {other.id} replaced it{hint}"
+        for r in records:
+            other_id = r.data.get("id")
+            if (r.event in LINK_EVENTS and r.event != requested and other_id not in settled
+                    and other_id not in self._items
+                    and _subject_may_be(item.subject, other_id, records)):
+                return f"the audit log does not record whether {other_id} replaced it"
+        return None
 
     def recover(self, item_id: str, reviewer: str) -> list[str]:
         """Complete an incomplete transition's audit record. Never changes queue state.
@@ -597,13 +706,15 @@ class EscalationQueue:
         Only possible when the intent record with the same evidence hash exists: it proves the
         transition was requested exactly as saved. Refused when the log contradicts the saved
         transition, or when it would complete an authorization that has already ended (P5-R4,
-        NF-8). A reconciliation only records an effect that is already settled, so a used
-        authorization does not stop its recovery. Returns the completion events written (empty
-        when nothing was missing). Repeating it is harmless.
+        NF-8), or when the item is no longer about what was requested (P5-R5, NF-16). The record
+        is the one the normal path writes, plus who recovered it. A reconciliation only records
+        an effect that is already settled, so a used authorization does not stop its recovery.
+        Returns the completion events written (empty when nothing was missing). Repeating it is
+        harmless.
         """
         reviewer = checked_reviewer(reviewer)
         item = self.get(item_id)
-        missing: list[tuple[str, str]] = []
+        missing: list[str] = []
         applicable = 0
         for evidence_type in EVIDENCE_EVENTS:
             digest, intent, complete = self._evidence_records(item, evidence_type)
@@ -616,27 +727,31 @@ class EscalationQueue:
                 raise DecisionError(
                     f"{item_id}: no {EVIDENCE_EVENTS[evidence_type][0]} record matches the saved "
                     f"{evidence_type}; it cannot be completed and stays non-executable")
-            records = verified_records(self.audit.path)
+            records = _without_abandoned(verified_records(self.audit.path))
             problem = _transition_conflict(item, evidence_type, records)
             if problem is None and evidence_type != "reconciliation":
-                problem = _ended(item, records) or _subject_problem(item, records, required=False)
-                if problem is None and self._replaced_in_log(item, records):
-                    problem = "the audit log records a replacement for it"
+                problem = _ended(item, records) or _identity_problem(item, records)
+                if problem is None and self.replacement_for(item_id) is None:
+                    problem = self._replaced_in_log(item, evidence_type, records)
+                if problem is None and item.raw_sha256 != (item.binding or {}).get(
+                        "output_sha256", item.raw_sha256):
+                    problem = "its stored output is not the one its binding names"
             if problem is not None:
                 raise DecisionError(f"{item_id}: {problem}; the saved {evidence_type} cannot be "
                                     "completed")
-            missing.append((evidence_type, digest))
+            missing.append(evidence_type)
         if applicable == 0:
             raise DecisionError(f"{item_id} has no transition evidence to recover (queue format "
                                 "before 4, or nothing was decided)")
         written = []
-        for evidence_type, digest in missing:
+        for evidence_type in missing:
             event = EVIDENCE_EVENTS[evidence_type][1]
-            evidence = transition_evidence(item, evidence_type)
-            self._append(event, f"recovery:{reviewer}", {
-                "id": item_id, "transition_id": evidence["transition_id"],
-                "evidence_sha256": digest, "state": str(item.state), "recovered": True,
-                "recovered_by": reviewer})
+            data = completion_data(item, evidence_type)
+            if not any("supersedes" in r.data for r in verified_records(self.audit.path)
+                       if r.event in LINK_EVENTS and r.data.get("id") == item_id):
+                data.pop("supersedes", None)  # never recorded: unknown, so do not assert it
+            self._append(event, f"recovery:{reviewer}",
+                         {**data, "recovered": True, "recovered_by": reviewer})
             written.append(event)
         return written
 
@@ -727,18 +842,16 @@ class EscalationQueue:
         self._items[item_id] = item
         self._commit(item, None)
         self._append_after_save("escalation.created", agent, {
-            "id": item_id, "kind": kind, "subject": subject, "reasons": reasons,
-            "raw_sha256": item.raw_sha256, "binding_sha256": item.binding_sha256,
-            "supersedes": supersedes,
+            "id": item_id, "kind": kind, "reasons": reasons, **recorded_identity(item),
         }, f"{item_id} (PENDING, not executable)")
         return item_id
 
     def _find(self, kind: str, subject: str, raw_output: str | None,
-              binding_sha256: str) -> EscalationItem | None:
+              binding_sha256: str, ignore: Set[Any] = frozenset()) -> EscalationItem | None:
         raw_sha = None if raw_output is None else _text_hash(raw_output)
         return next((i for i in self._items.values()
                      if i.kind == kind and i.subject == subject and i.raw_sha256 == raw_sha
-                     and i.binding_sha256 == binding_sha256), None)
+                     and i.id not in ignore and i.binding_sha256 == binding_sha256), None)
 
     def authorize(
         self, *, agent: str, subject: str, raw_output: str, contract: str,
@@ -748,6 +861,9 @@ class EscalationQueue:
 
         Idempotent: the same subject, output and binding (or the same superseded item) returns
         the existing item, whatever its state, so a re-run never authorizes the same thing twice.
+        That includes a replacement (P5-R5, NF-21): if the output was already authorized for the
+        current context, that item, used or not, is the replacement. Only an item that the log
+        shows as withdrawn, and which therefore never ran, does not count.
         The caller (``guardrail.review.execute_proceed``) must have re-validated the output.
         """
         self._reload()
@@ -757,11 +873,14 @@ class EscalationQueue:
             existing = next((i for i in self._items.values() if i.supersedes == supersedes), None)
             if existing is not None:
                 return existing.id
+            withdrawn = {r.data.get("id") for r in verified_records(self.audit.path)
+                         if r.event in (SUPERSEDE_REQUESTED, "escalation.superseded")}
         else:
-            existing = self._find("auto_execution", subject, raw_output, binding_sha)
-            if existing is not None:
-                return existing.id
-            self._refuse_logged_authorization(subject, _text_hash(raw_output), binding_sha)
+            withdrawn = set()
+        existing = self._find("auto_execution", subject, raw_output, binding_sha, withdrawn)
+        if existing is not None:
+            return existing.id
+        self._refuse_logged_authorization(subject, _text_hash(raw_output), binding_sha, withdrawn)
         item_id = self._next_id("auto_execution")
         ts = self._clock().isoformat()
         item = EscalationItem(
@@ -775,30 +894,46 @@ class EscalationQueue:
         digest = evidence_sha256(item, "authorization")
         evidence = {"id": item_id, "transition_id": item.authorization.transition_id,
                     "evidence_sha256": digest}
-        # 1. intent: if it fails, nothing is saved.
+        # 1. intent: if it fails, nothing is saved. It carries the identity too, so that losing
+        # the completion record loses no evidence.
         self._append("execution.authorization_requested", "guardrail:auto",
-                     {**evidence, "subject": subject})
+                     {**evidence, **recorded_identity(item)})
         # 2. state, 3. completion.
         self._items[item_id] = item
         self._commit(item, None)
-        self._append_after_save("execution.authorized", "guardrail:auto", {
-            **evidence, "subject": subject, "raw_sha256": item.raw_sha256,
-            "binding_sha256": binding_sha, "supersedes": supersedes,
-        }, f"{item_id} (AUTHORIZED)")
+        self._append_after_save("execution.authorized", "guardrail:auto",
+                                completion_data(item, "authorization"),
+                                f"{item_id} (AUTHORIZED)")
         return item_id
 
-    def _refuse_logged_authorization(self, subject: str, raw_sha256: str,
-                                     binding_sha256: str) -> None:
+    def _refuse_logged_authorization(self, subject: str, raw_sha256: str, binding_sha256: str,
+                                     ignore: Set[Any]) -> None:
         """P5-R4, NF-6: the queue lost or changed an automatic item that the log still records.
 
         ``execution.authorized`` is written only after the item is saved, so a matching record
-        without a matching item means the queue file was edited, deleted or replaced.
+        without a matching item means the queue file was edited, deleted or replaced. The same
+        holds for a request whose id the queue has: its completion record may still be missing.
         """
-        wanted = (subject, raw_sha256, binding_sha256)
-        for r in verified_records(self.audit.path):
-            if r.event == "execution.authorized" and wanted == (
-                    r.data.get("subject"), r.data.get("raw_sha256"),
-                    r.data.get("binding_sha256")):
+        requested, authorized = EVIDENCE_EVENTS["authorization"]
+        wanted = {"subject": subject, "raw_sha256": raw_sha256, "binding_sha256": binding_sha256}
+        records = _without_abandoned(verified_records(self.audit.path))
+        for r in records:
+            if r.event != authorized and (r.event != requested
+                                          or r.data.get("id") not in self._items):
+                continue
+            if r.data.get("id") in ignore:
+                continue
+            held = self._items.get(r.data.get("id"))
+            if wanted.keys() <= r.data.keys():
+                same = all(r.data[k] == v for k, v in wanted.items())
+            elif (held is not None and held.authorization is not None
+                  and evidence_sha256(held, "authorization") == r.data.get("evidence_sha256")):
+                # Written before P5-R5 without these fields; the evidence hash covers the binding.
+                same = (held.binding_sha256 == binding_sha256
+                        and _subject_may_be(subject, held.id, records))
+            else:  # incomplete, and nothing left to complete it from: assume it may be the same
+                same = _subject_may_be(subject, r.data.get("id"), records)
+            if same:
                 raise AuthorizationEvidenceError(
                     f"the audit log already holds an automatic authorization of this output "
                     f"({r.data.get('id')}) that the queue does not; not authorized again")
@@ -840,7 +975,7 @@ class EscalationQueue:
                 f"{decision!r} is not allowed for a {item.kind} escalation; allowed: {allowed}"
             )
         records = verified_records(self.audit.path)
-        problem = _subject_problem(item, records, required=False)
+        problem = _identity_problem(item, records)
         if any(r.event == "escalation.decided" and r.data.get("id") == item_id for r in records):
             problem = "the audit log already holds a completed decision for it"
         if problem is not None:  # P5-R4: the queue file is older than the log, or was edited
@@ -854,16 +989,21 @@ class EscalationQueue:
         evidence = {"id": item_id, "transition_id": transition_id, "evidence_sha256": digest}
         # 1. intent: if it fails, nothing is saved and the decision was not made.
         self._append("escalation.decision_requested", actor, {
-            **evidence, "subject": item.subject, "decision": decision,
-            "binding_sha256": item.binding_sha256})
+            **evidence, **recorded_identity(item), "decision": decision})
         # 2. state, 3. completion.
-        self._transition(item_id, target, actor, note, decision=recorded,
-                         transition_id=transition_id)
-        self._append_after_save("escalation.decided", actor, {
-            **evidence, "decision": decision, "state": str(target), "note": note,
-            "binding_sha256": item.binding_sha256,
-        }, f"{item_id} {target}")
+        saved = self._transition(item_id, target, actor, note, decision=recorded,
+                                 transition_id=transition_id)
+        self._append_after_save("escalation.decided", actor, completion_data(saved, "decision"),
+                                f"{item_id} {target}")
         return target
+
+    def request_supersession(self, item_id: str, reason: str) -> None:
+        """Record that the item is being withdrawn, before its replacement is saved (NF-17).
+
+        From here on the item never executes, whatever happens to the replacement's own records.
+        If this write fails, nothing has changed.
+        """
+        self._append(SUPERSEDE_REQUESTED, "guardrail", {"id": item_id, "reason": reason})
 
     def supersede(self, item_id: str, replacement_id: str, reason: str) -> None:
         self._transition(item_id, State.SUPERSEDED, "guardrail", reason,
@@ -918,8 +1058,7 @@ class EscalationQueue:
         if before_state_change is not None:
             before_state_change()
         # 2. state, 3. completion.
-        self._transition(item_id, target, actor, note, outcome_note=note, _entry=entry)
-        self._append_after_save("execution.reconciled", actor, {
-            **record, "outcome": outcome, "state": str(target), "evidence": evidence},
-            f"{item_id} {target}")
+        saved = self._transition(item_id, target, actor, note, outcome_note=note, _entry=entry)
+        self._append_after_save("execution.reconciled", actor,
+                                completion_data(saved, "reconciliation"), f"{item_id} {target}")
         return target

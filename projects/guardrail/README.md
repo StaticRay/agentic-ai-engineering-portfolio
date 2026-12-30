@@ -152,7 +152,8 @@ approved one:
 - Execution then follows the same path as an approval: revalidation, binding comparison, the audit
   record, EXECUTING persisted, the action invoked at most once, then the final state.
 - The same subject, output and binding never create a second authorization, so a re-run returns
-  the existing item and does not execute it again.
+  the existing item and does not execute it again. That includes a replacement for a superseded
+  item (P5-R5).
 - If the context changed between authorization and execution, the authorization is SUPERSEDED.
   If current policy still allows automatic execution, one replacement authorization is created;
   otherwise a human review. The chain is limited to 3 automatic re-authorizations, after which
@@ -221,9 +222,9 @@ no whitespace, `Decimal` as exact strings) and hashed with SHA-256. The decision
 | `context` and `context_sha256` | the business context changed (order total, status, refunded flag, ...) | SUPERSEDED + fresh review |
 | `risk_reasons` | a risk appeared, disappeared or changed wording | SUPERSEDED + fresh review |
 
-The item's `subject` (which selects the context and the target) is not part of the binding. It is
-compared with the subject in the item's audit records instead, and a difference refuses the
-decision or execution (P5-R4). This matters for custom contracts: the shipped ones also check the
+The item's `subject` (which selects the context and the target) and its `supersedes` link are not
+part of the binding. They are compared with the item's audit records instead, and a difference
+refuses the decision, recovery or execution (P5-R4, P5-R5). This matters for custom contracts: the shipped ones also check the
 ticket in their own rules.
 
 Before every execution: the authorization must still be valid according to the audit log (see
@@ -282,12 +283,15 @@ about the item, and refuses when it finds:
 
 - `execution.started`, any outcome or any reconciliation: the authorization was used;
 - `escalation.superseded` or `escalation.blocked`: it was withdrawn;
+- `escalation.supersede_requested` alone: its withdrawal was interrupted. It is superseded now, with
+  a new decision or authorization, even if the approved context has returned (P5-R5);
 - a different completed decision, or a different decision requested later;
 - a replacement item that the queue does not hold, or a different subject.
 
-The refusal changes nothing. An item set back to PENDING cannot be decided a second time, and an
-automatic output that the log shows as authorized is not authorized again if its queue item has
-disappeared. `execution.requested` alone does **not** count as used: it is written before
+A refusal changes nothing. An item set back to PENDING cannot be decided a second time once its
+decision is recorded. An automatic output that the log shows as authorized is not authorized again
+when its queue item has disappeared or was edited, also if the record was completed by
+`review recover` (P5-R5). `execution.requested` alone does **not** count as used: it is written before
 EXECUTING is saved, so if that save fails the action never ran and you may execute again.
 If a supersession was interrupted after its replacement was saved, the next `execute` finishes
 the supersession and runs nothing.
@@ -296,13 +300,16 @@ Before P5-R3, a review found that the records of a *rejection* were accepted onc
 file's state had been edited to APPROVED and its checksum recomputed; that refund executed while
 the audit log still said "reject". Before P5-R4, the same edit revived an approval that had
 already been executed or superseded. The gate now refuses both, and regression tests run the
-same sequences through the CLI.
+same sequences through the CLI. Before P5-R5, one lost audit write made two exceptions possible: a
+recovered record lacked the fields these checks read, and only the replacement's own creation
+record said that an approval had been withdrawn.
 
 If the intent cannot be written, nothing changes and the command reports a refusal. If the
 completion cannot be written, the new state is saved but **incomplete**: the CLI reports
 `INCOMPLETE (state saved, audit record missing)` with exit status 1, and the item cannot execute.
 After the audit storage is fixed, `review recover ID --reviewer NAME` appends the missing
-completion record, but only when the matching intent exists. It never changes the queue, never
+completion record, but only when the matching intent exists and the item still is what that intent
+describes. The record has the same content as a normal one, plus who recovered it. It never changes the queue, never
 runs an action, and does nothing on a complete item. An intent with no saved transition is
 only an attempt: it authorizes nothing. Recovery completes the record of whatever was decided: it
 cannot turn a rejection into an approval. It refuses when the log contradicts the saved decision
@@ -323,8 +330,8 @@ new item. PENDING items from earlier formats get full evidence when decided.
 | audit completion fails after the save | state saved but incomplete; not executable | fix the storage, then `review recover` |
 | audit write fails before execution | action not invoked; item stays APPROVED | fix the audit storage, run `execute` again |
 | persisting EXECUTING fails | action not invoked; item stays APPROVED | fix the storage, run `execute` again |
-| the `execution.started` record fails after EXECUTING is saved | action not invoked; item stays EXECUTING; the error says so | fix the audit storage, then `reconcile --outcome failed` |
-| process dies between a replacement's save and the old item's | both items look open | run `execute` on the old item: it becomes SUPERSEDED, nothing runs |
+| the `execution.started` record fails after EXECUTING is saved | action not invoked; item stays EXECUTING; the error says so. The approval is used up | fix the audit storage, then `reconcile --outcome failed`. To act after all, a new review or output is needed ([details](../../docs/execution-lifecycle.md#used-up-without-running)) |
+| a supersession is interrupted, before or after its replacement is saved | the old item still looks open, but it is withdrawn | run `execute` on the old item: it becomes SUPERSEDED, nothing runs |
 | action raises | item becomes OUTCOME_UNKNOWN; never retried | check the downstream system, then `reconcile` |
 | process dies while the action runs | item stays EXECUTING; never retried | check the downstream system, then `reconcile` |
 | persisting EXECUTED fails after the action ran | item stays EXECUTING; reported as `state_recorded=False`; never retried | `reconcile --outcome succeeded` |
@@ -386,8 +393,11 @@ access control, retention or deletion policy. A real deployment would need data 
   else, helps then. Back up and restore the two files together, never after an execution.
 - **The log can only contradict what reached it.** If writing `escalation.blocked`, or the
   completion of a rejection, failed (reported as `INCOMPLETE`), an edited queue file can still undo
-  that one step; run `review recover` for the rejection promptly. An execution that was
-  interrupted under a version before P5-R4 left no `execution.started` record.
+  that one step; run `review recover` for the rejection promptly. A review whose creation record was
+  lost can be edited unnoticed until it is decided. An execution that was interrupted under a
+  version before P5-R4 left no `execution.started` record.
+- **Older items with incomplete records can be refused for good** (P5-R4, P5-R5), even if the
+  approval was genuine. See [limitations](../../docs/limitations.md#by-design).
 - **No exactly-once execution.** See the crash windows above.
 - **A time-of-check to time-of-use window remains.** Revalidation happens immediately before the
   action, but the business context can still change between that check and the downstream

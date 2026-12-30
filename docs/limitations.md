@@ -48,23 +48,40 @@ Nothing in this repository claims:
   recompute them, so they are not protection against deliberate tampering. Checksums, evidence
   hashes and the audit chain are consistency mechanisms, not authenticated or tamper-proof
   storage.
-- **Rollback.** Editing the queue file alone, or restoring an older copy of it alone, cannot make
-  a rejected (P5-R3), used, superseded or blocked (P5-R4) authorization executable, because the
-  audit log contradicts it. That is a comparison with the log, not general rollback resistance:
+- **Rollback.** An edited or older queue file, on its own, is refused when the audit log
+  contradicts it: a rejected (P5-R3), used, superseded or blocked (P5-R4) authorization does not
+  execute again. Since P5-R5 this also holds for a superseded authorization when a record about
+  its replacement was lost, and for a record completed with `review recover`. It is a comparison
+  with the log, not general rollback resistance. The known exceptions are:
   - Restoring the queue **and** the audit log to the same earlier moment, or rewriting the log,
     is not detected. Guardrail alone then invokes the action again, under the same idempotency
     key. DeskFlow's ledger and business checks still block a duplicate, but not after a
     coordinated rollback of all four files (queue, ledger, store and audit log).
   - A step whose own audit record could not be written leaves nothing to compare with. If
-    writing `escalation.blocked` or the completion of a rejection failed, a later edit of the
-    queue file can undo that one step.
+    writing `escalation.blocked` failed, a later edit of the queue file can make the item ready
+    again; it is then revalidated like any other. If writing the completion of a rejection failed,
+    an edit back to PENDING lets a person decide the item again. A review whose
+    `escalation.created` record was lost is first described in the log when it is decided, so an
+    edit before that is not recognised.
   - An execution interrupted under a version before P5-R4 has no `execution.started` record, so
-    an edit of its queue state is not recognised.
+    an edit of its queue state is not recognised. Settle EXECUTING items before upgrading.
   - Reconciliation does not compare the item with its logged outcome. If a finished item's queue
     state is edited back to EXECUTING, Guardrail alone lets a person record a second,
     contradicting outcome. Nothing runs, and the audit log keeps both records.
-- An item's subject is checked against its audit records (P5-R4), not included in the approval
-  binding or its evidence hash.
+- An item's subject (P5-R4) and the item it replaces (P5-R5) are checked against its audit
+  records. They are not included in the approval binding or its evidence hash.
+- **Older items with incomplete records are refused, not guessed at.**
+  - An item approved under a version before P5-R4 whose `escalation.created` record was lost is
+    refused for good: "the audit log does not record its subject". `review recover` finds nothing
+    to do. This turns away a genuine approval. The way on is a new review of a new request.
+  - An item approved under a version before P5-R5 is refused while the log cannot show whether
+    another item for the same subject and output replaced it. If that other item is still PENDING,
+    deciding it settles the question.
+  - A fresh installation has neither case.
+- **An approval can be used up without any effect (P5-R4).** It is used once `execution.started` is
+  due. If writing that record fails, the action is not invoked, but the item stays EXECUTING and the
+  approval is gone. [Used up without running](execution-lifecycle.md#used-up-without-running)
+  lists what an operator can do. There is no renewal command.
 - Guardrail does **not** provide exactly-once execution. EXECUTING is persisted before an
   approved action runs, so it is never invoked twice automatically. After a crash or an action
   error the real outcome is unknown and must be reconciled by a person, using evidence from the
