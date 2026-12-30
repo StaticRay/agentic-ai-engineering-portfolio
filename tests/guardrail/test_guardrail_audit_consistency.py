@@ -290,9 +290,13 @@ def test_evidence_of_another_item_does_not_count(guard, queue, audit):
     first_decision = queue.get(first).decision.model_dump(mode="json")
     # Make the second item claim the first item's approval: same decision, same transition id.
     rewrite_item(queue, second, lambda i: (i.update(state="APPROVED", decision=first_decision)))
-    with pytest.raises(AuthorizationEvidenceError, match="no matching"):
-        execute_approved(EscalationQueue(queue.path, audit), guard, second, HIGH,
-                         Gateway().issue)
+    gw = Gateway()
+    # P5-R3: the borrowed approval has no PENDING -> APPROVED transition in this item's history,
+    # so it is refused before the audit records are consulted (they would not match either).
+    with pytest.raises(AuthorizationEvidenceError,
+                       match="no matching|not match a recorded PENDING -> APPROVED"):
+        execute_approved(EscalationQueue(queue.path, audit), guard, second, HIGH, gw.issue)
+    assert gw.calls == []
 
 
 def test_a_record_with_the_right_hash_but_another_id_does_not_count(guard, queue, audit,

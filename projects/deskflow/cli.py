@@ -25,13 +25,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from guardrail.engine import GuardrailInfrastructureError
-from guardrail.escalation import QueueError, State
+from guardrail.escalation import RECONCILABLE, QueueError, State
 from guardrail.review import ActionRefused
 from portfolio_core.audit import AuditError, verify_log
 from portfolio_core.config import ConfigError, load_settings
 from portfolio_core.console import incomplete_cause, safe_console
 
-from deskflow.pipeline import STATE_FILES, BatchStop, Desk, TicketOutcome, run_batch
+from deskflow.pipeline import (
+    STATE_FILES,
+    BatchStop,
+    Desk,
+    PartialReconciliationError,
+    TicketOutcome,
+    run_batch,
+)
 from deskflow.storage import SharedStorageError
 
 BANNER = ("MODE: MOCK - scripted fixture responses; no LLM, no network; payments, email and "
@@ -219,9 +226,19 @@ def cmd_review(desk: Desk, args, out: Out) -> int:
             out(f"{args.id}: audit record completed ({', '.join(written)}); recovered by "
                 f"{args.reviewer!r}. Nothing else changed.")
         else:
-            out(f"{args.id}: nothing to recover; its audit records are complete")
+            out(_nothing_to_recover(desk.queue.get(args.id)))
         return 0
     raise AssertionError(args.action)  # pragma: no cover
+
+
+def _nothing_to_recover(item) -> str:
+    """P5-R3, NF-2: say what ``recover`` checked, and what it never settles."""
+    text = (f"{item.id}: nothing to recover; every saved transition has its audit records. "
+            f"The item is {item.state}.")
+    if item.state in RECONCILABLE:
+        text += (" recover never settles an execution: compare 'operations' with the queue, "
+                 f"then 'review reconcile {item.id}'")
+    return text
 
 
 def cmd_operations(desk: Desk, out: Out) -> int:
@@ -302,6 +319,9 @@ def main(argv: list[str] | None = None, out: Out = print) -> int:
         return 3
     except (QueueError, AuditError, GuardrailInfrastructureError, SharedStorageError,
             OSError) as exc:
+        if isinstance(exc, PartialReconciliationError):
+            print(f"INCOMPLETE (ledger settled, queue not saved): {exc}", file=sys.stderr)
+            return 1
         incomplete = incomplete_cause(exc)
         if incomplete is not None:
             print(f"INCOMPLETE (state saved, audit record missing): {incomplete}",

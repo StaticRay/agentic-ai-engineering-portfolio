@@ -13,10 +13,12 @@ How an AI output becomes an action, and what stops it becoming two.
 
 Both executable kinds then follow the same steps:
 
-1. The item must be in its ready state (AUTHORIZED or APPROVED) and bound to its stored output,
-   and the verified audit log must hold the completion record of that authorization or
-   approval, with an evidence hash that matches the item as stored now (P5-R2). The ready state
-   alone is not enough.
+1. The item must be in its ready state (AUTHORIZED or APPROVED) and bound to its stored output.
+   Its evidence must be affirmative (P5-R3): a human `approve` decision recorded by its own
+   PENDING -> APPROVED transition, or the automatic policy authorization. A rejection,
+   reconciliation or recovery never counts. The verified audit log must hold that evidence's
+   intent and completion records, with an evidence hash that matches the item as stored now
+   (P5-R2). The ready state alone is not enough.
 2. Current context is read from the trusted source (the context resolver).
 3. The stored output is re-evaluated through **every** stage. A hard failure means BLOCKED.
 4. The current binding (output, contract, policy, context, risk reasons) is compared with the
@@ -69,6 +71,7 @@ Conversely, the business layer cannot tell whether a given approval was already 
 |---|---|---|---|
 | audit intent fails at authorize, decide or reconcile | unchanged; refused | untouched | fix storage, run it again |
 | audit completion fails after the queue save | saved but incomplete; not executable | untouched (decide, authorize) or settled (reconcile) | fix storage, `review recover` |
+| queue save fails during reconcile, after the ledger is settled | unchanged (still uncertain) | settled | reported as `INCOMPLETE (ledger settled, queue not saved)`; fix storage, reconcile again with the ledger's outcome |
 | audit or queue write fails before EXECUTING | still ready; action not invoked | untouched | fix storage, execute again |
 | ledger unreadable or unwritable before the side effect | EXECUTION_FAILED | untouched | fix the ledger; the batch stopped |
 | timeout or error after the side effect | OUTCOME_UNKNOWN | STARTED, effect recorded | reconcile from downstream evidence |
@@ -91,9 +94,33 @@ agree with it:
 
 Every check runs before either layer changes and before the intent record, so a refused or
 invalid claim changes nothing and writes no audit record. Reconciliation never re-runs or reverses anything: a completed refund is
-never undone. If a reconciliation is interrupted after the ledger and before the queue, repeating
-it with the same outcome finishes the queue, and the opposite outcome is refused. A refund the
-ledger has marked COMPLETED can never be repeated, even while the queue item is unsettled.
+never undone. If a reconciliation is interrupted after the ledger and before the queue, the CLI
+reports `INCOMPLETE (ledger settled, queue not saved)` with exit status 1, not a refusal.
+Repeating it with the same outcome usually finishes the queue, and the opposite outcome is
+refused. A refund the ledger has marked COMPLETED can never be repeated, even while the queue
+item is unsettled.
+
+**Historical outcomes cannot always be reconstructed.** The ledger keeps one state per business
+operation, not per attempt. Suppose attempt A fails before any refund, its "failed"
+reconciliation settles the ledger but the queue save fails, and a second authorization then
+refunds the same order. The operation is now COMPLETED, so finishing A as "failed" (the truth) is
+refused, while "succeeded" is accepted and marks A EXECUTED although A did nothing. Exactly one
+refund exists throughout; only A's recorded outcome is wrong. Finish such an item with a note
+that names the real sequence, and treat the audit log's intent record for A as the evidence of
+what was claimed at the time.
+
+**`ALREADY HANDLED` does not mean complete.** A replay reports every item that already has a
+queue item as `ALREADY HANDLED` and repeats nothing, with exit status 0, even when an AUTHORIZED
+or APPROVED item is missing its audit completion record. To investigate:
+
+1. `review list` shows each item's state; an AUTHORIZED or APPROVED item after a finished run
+   deserves a look.
+2. `review execute ID` either runs it (if its evidence is complete) or refuses and names the
+   missing record and `review recover ID`.
+3. `review recover ID --reviewer NAME` completes the record only when the matching intent is in
+   the log; it never changes state, settles an execution or runs an action.
+4. For EXECUTING or OUTCOME_UNKNOWN items, compare `operations` (DeskFlow's ledger) with the
+   queue and use `review reconcile`; `recover` reports such an item's state and says so.
 
 ## What is not guaranteed
 

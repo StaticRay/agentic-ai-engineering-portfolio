@@ -34,6 +34,7 @@ from typing import Any
 from guardrail.engine import FailureKind, Guardrail, GuardrailInfrastructureError, Verdict
 from guardrail.escalation import (
     RECONCILABLE,
+    AuditIncompleteError,
     DecisionError,
     EscalationQueue,
     QueueError,
@@ -67,6 +68,13 @@ from deskflow.storage import SharedStorageError
 AUDIT_FILE, QUEUE_FILE = "audit.jsonl", "escalations.json"
 STORE_FILE, LEDGER_FILE = "store.json", "operations.json"
 STATE_FILES = (AUDIT_FILE, QUEUE_FILE, STORE_FILE, LEDGER_FILE)
+
+
+class PartialReconciliationError(QueueError):
+    """The business ledger is settled, but the queue state could not be saved (P5-R3, NF-2).
+
+    Not a refusal: the two layers now disagree until the reconciliation is finished.
+    """
 
 
 class BatchStop(Exception):
@@ -234,8 +242,31 @@ class Desk:
 
         # The queue writes its intent audit record first, then settles the ledger, then saves
         # its own state (P5-R2, FR-01): an unavailable audit log changes neither layer.
-        return self.queue.reconcile(item_id, outcome, reviewer, evidence,
-                                    before_state_change=settle_ledger)
+        try:
+            return self.queue.reconcile(item_id, outcome, reviewer, evidence,
+                                        before_state_change=settle_ledger)
+        except AuditIncompleteError:
+            raise  # the queue WAS saved; its own message is accurate
+        except (QueueError, OSError) as exc:
+            settled = self._settled_state(op_id)
+            if settled is None:
+                raise  # the ledger did not change either: a real refusal
+            raise PartialReconciliationError(
+                f"{item_id}: the business ledger records {op_id} as {settled}, but the queue "
+                f"could not be saved ({type(exc).__name__}); the queue still shows "
+                f"{item.state}. Nothing was executed or reversed. When storage is available, "
+                f"repeat 'review reconcile {item_id}' with the outcome the ledger shows; if "
+                "that is refused, see docs/execution-lifecycle.md") from exc
+
+    def _settled_state(self, op_id: str | None) -> str | None:
+        """The ledger's final state for ``op_id``, or None if it is not settled (or unreadable)."""
+        if op_id is None:
+            return None
+        try:
+            op = self.ledger.operation(op_id)
+        except Exception:  # noqa: BLE001 - only used to word a message; never fail here
+            return None
+        return op["state"] if op is not None and op["state"] in ("COMPLETED", "FAILED") else None
 
     def client_for(self, ticket_id: str) -> MockLLMClient:
         scripted = self.responses.get(ticket_id)

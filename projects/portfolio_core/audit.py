@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import sys
@@ -108,7 +109,17 @@ def verify_log(path: str | Path, expected_head: str | None = None) -> Verificati
     if not path.exists():
         return VerificationResult(False, 0, GENESIS_HASH, [f"log not found: {path.name}"])
 
-    with path.open("r", encoding="utf-8", newline="") as handle:
+    # Decode the whole log first (P5-R3, NF-5): invalid UTF-8 is a verification failure, reported
+    # by position only, never a traceback and never the offending bytes. The log is not changed.
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        line_no = data.count(b"\n", 0, exc.start) + 1
+        return VerificationResult(False, 0, GENESIS_HASH, [
+            f"line {line_no}: not valid UTF-8 (byte offset {exc.start}); the log is unreadable"])
+
+    with io.StringIO(text, newline="") as handle:
         for line_no, line in enumerate(handle, start=1):
             if not line.endswith("\n"):
                 errors.append(f"line {line_no}: incomplete final line (no newline)")

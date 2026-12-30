@@ -59,8 +59,11 @@ reconciliation are each recorded in three steps:
    so, and it is never reported as refused or as successful.
 
 An intent alone never authorizes anything. An APPROVED or AUTHORIZED item may execute only if
-the verified audit log holds a completion record whose evidence hash equals the hash recomputed
-from the item as it is stored now (``require_authorization_evidence``). A missing, mismatched or
+its stored evidence is affirmative (a human ``approve`` decision bound to its own PENDING ->
+APPROVED transition, or the automatic policy authorization; P5-R3, NF-1) and the verified audit
+log holds that evidence's intent and completion records, whose evidence hash equals the hash
+recomputed from the item as it is stored now (``require_authorization_evidence``). A rejection's
+records never authorize execution, whatever the stored state says. A missing, mismatched or
 foreign record, or a log that fails verification, refuses execution. ``recover`` lets a named
 person complete an incomplete transition, and only when the matching intent record exists.
 Items written before format 4 carry no transition id; their pending items can be decided
@@ -288,6 +291,8 @@ EVIDENCE_EVENTS = {
     "authorization": ("execution.authorization_requested", "execution.authorized"),
     "reconciliation": ("execution.reconcile_requested", "execution.reconciled"),
 }
+# The only completion records ``recover`` can write.
+RECOVERABLE_EVENTS = frozenset(complete for _intent, complete in EVIDENCE_EVENTS.values())
 
 
 def _identity(item: EscalationItem) -> dict[str, Any]:
@@ -329,6 +334,32 @@ def transition_evidence(item: EscalationItem, evidence_type: str) -> dict[str, A
                 "actor": t.actor, "ts": t.ts, "from_state": str(t.from_state),
                 "to_state": str(t.to_state), "note": t.note}
     raise ValueError(f"unknown evidence type {evidence_type!r}")
+
+
+def _not_affirmative(item: EscalationItem) -> str | None:
+    """Why the item's stored evidence does not authorize execution, or None if it does.
+
+    Only two kinds of evidence say *yes*: a person's ``approve`` decision whose own transition
+    moved the item from PENDING to APPROVED, and the automatic policy authorization created with
+    an automatic item. A rejection, a reconciliation or a recovery is never authorization.
+    """
+    if item.kind == "review_decision":
+        d = item.decision
+        if d is None or d.decision != "approve":
+            found = "no decision" if d is None else f"decision {d.decision!r}"
+            return f"its recorded evidence is {found}, not a human approval"
+        entry = next((t for t in item.history if t.transition_id == d.transition_id), None)
+        if (entry is None or entry.from_state is not State.PENDING
+                or entry.to_state is not State.APPROVED or entry.actor != f"human:{d.reviewer}"):
+            return "its approval does not match a recorded PENDING -> APPROVED human transition"
+        return None
+    if item.kind == "auto_execution":
+        a = item.authorization
+        if (a is None or a.policy != "automatic"
+                or a.transition_id != f"{item.id}:authorization:1"):
+            return "it has no automatic policy authorization of its own"
+        return None
+    return f"a {item.kind} item has no authorization to execute"
 
 
 def evidence_sha256(item: EscalationItem, evidence_type: str) -> str | None:
@@ -415,10 +446,14 @@ class EscalationQueue:
             self._append(event, actor, data)
         except AuditError as exc:
             cause = exc.__cause__ if exc.__cause__ is not None else exc
+            if event in RECOVERABLE_EVENTS:
+                advice = f"Restore audit storage, then run 'review recover {data.get('id')}'"
+            else:  # P5-R3, NF-2: recovery cannot recreate this record; do not suggest it
+                advice = ("'review recover' cannot recreate this record. Restore audit storage; "
+                          "the gap stays visible when the queue is compared with the log")
             raise AuditIncompleteError(
                 f"{saved} was SAVED, but its audit record ({event}) could not be written "
-                f"({type(cause).__name__}); the transition is incomplete. Restore audit "
-                f"storage, then run 'review recover {data.get('id')}'") from exc
+                f"({type(cause).__name__}); the transition is incomplete. {advice}") from exc
 
     def _evidence_records(self, item: EscalationItem, evidence_type: str
                           ) -> tuple[str | None, bool, bool]:
@@ -433,20 +468,32 @@ class EscalationQueue:
         return digest, intent in found, complete in found
 
     def require_authorization_evidence(self, item_id: str) -> None:
-        """Refuse unless the item's decision or authorization has its completion record.
+        """Refuse unless the item holds an affirmative authorization with complete records.
 
-        The record must be in a log that verifies, name this item, and carry the evidence hash
-        recomputed from the item as stored now, so evidence for another item, another decision
-        or an edited decision does not count.
+        The stored evidence must say *yes*: a human ``approve`` decision bound to its own
+        PENDING -> APPROVED transition, or the automatic policy authorization (P5-R3, NF-1: a
+        rejection's records used to count once the queue state was edited). Its intent and
+        completion records must be in a log that verifies, name this item, and carry the
+        evidence hash recomputed from the item as stored now, so evidence for another item,
+        another decision or an edited decision does not count.
         """
         item = self.get(item_id)
         evidence_type = "authorization" if item.kind == "auto_execution" else "decision"
         event = EVIDENCE_EVENTS[evidence_type][1]
-        digest, _intent, complete = self._evidence_records(item, evidence_type)
+        digest, intent, complete = self._evidence_records(item, evidence_type)
         if digest is None:
             raise AuthorizationEvidenceError(
                 f"{item_id} was recorded without transition evidence (queue format before 4); "
                 "it is not executable and cannot be recovered")
+        problem = _not_affirmative(item)
+        if problem is not None:
+            raise AuthorizationEvidenceError(
+                f"{item_id} is {item.state}, but {problem}; not executed")
+        if complete and not intent:
+            raise AuthorizationEvidenceError(
+                f"{item_id} is {item.state}, but the audit log has no matching "
+                f"{EVIDENCE_EVENTS[evidence_type][0]} record for its {event} record; not "
+                "executed")
         if not complete:
             raise AuthorizationEvidenceError(
                 f"{item_id} is {item.state}, but the audit log has no matching {event} record; "

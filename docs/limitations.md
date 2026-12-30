@@ -45,7 +45,15 @@ Nothing in this repository claims:
   evidence are limited to 1,000 characters. Longer or invalid input is refused, not truncated.
 - All DeskFlow data is synthetic, the AI is a scripted mock, and every action is simulated.
 - The queue's SHA-256 checksums detect corruption only. Anyone who can write the file can
-  recompute them, so they are not protection against deliberate tampering.
+  recompute them, so they are not protection against deliberate tampering. Checksums, evidence
+  hashes and the audit chain are consistency mechanisms, not authenticated or tamper-proof
+  storage.
+- Guardrail does not resist deliberate historical restoration of its queue file. Editing the
+  queue alone cannot turn a rejection into an approval (P5-R3), but restoring an older copy can
+  re-enable an approval that has already executed, and Guardrail alone then invokes the action a
+  second time, under the same idempotency key. DeskFlow's operation ledger and its business
+  checks block that duplicate, but DeskFlow does not resist a coordinated rollback of all its
+  persistence files (queue, ledger, store and audit log).
 - Guardrail does **not** provide exactly-once execution. EXECUTING is persisted before an
   approved action runs, so it is never invoked twice automatically. After a crash or an action
   error the real outcome is unknown and must be reconciled by a person, using evidence from the
@@ -70,12 +78,20 @@ Nothing in this repository claims:
   with `review recover`; nothing repairs it automatically. The evidence hash is a consistency
   check, not a signature. Each execution re-reads and verifies the whole audit log to find
   its evidence, so the cost grows with the log; acceptable for a demo, not for a large log.
+- Historical reconciliation outcomes cannot always be reconstructed. DeskFlow's ledger keeps one
+  state per business operation, so after an interrupted "failed" reconciliation and a later
+  successful refund of the same order, the earlier attempt can only be finished as "succeeded"
+  ([details](execution-lifecycle.md#crash-windows)). The number of refunds stays correct.
+- A batch replay reports items as `ALREADY HANDLED` with exit status 0 even when one is missing
+  its audit completion record; the record's absence shows only through `review execute`
+  ([how to investigate](execution-lifecycle.md#crash-windows)).
 - An audit writer that fails part-way through a write refuses all further appends until the log
   is reopened and verified. A torn final record must be removed by hand. No durability is
   claimed beyond `fsync` on the local file system.
-- Guardrail's validation errors (repair prompts, audit log, queue) show trusted schema field
-  names and fixed categories, never key names the model invented, and are capped at 10 errors
-  of 200 characters. Business-rule messages can quote values that passed schema validation, and
+- For the shipped contracts, Guardrail's validation errors (repair prompts, audit log, queue)
+  show trusted schema field names and fixed categories, never key names the model invented, and
+  are capped at 10 errors of 200 characters. Arbitrary custom contracts do not necessarily
+  inherit this: inside a field typed as a union of models, a model-chosen key can appear. Business-rule messages can quote values that passed schema validation, and
   an accepted AI output is stored in full in the queue.
 - Authorization-level idempotency (one invocation per queue item) and business-level
   idempotency (DeskFlow's ledger) are separate layers. Neither one alone is an exactly-once

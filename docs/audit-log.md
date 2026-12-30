@@ -51,10 +51,16 @@ or write-once storage. They are out of scope for this portfolio.
   write is never retried. Reopening verifies the file: a complete record is continued from, and
   a torn final line fails verification and has to be removed by hand before the log is used
   again. No durability is claimed beyond what `fsync` on the local file system provides.
-- Records hold IDs, hashes, stages, reasons, reviewer names and notes. Guardrail's stored
-  validation errors use trusted schema field names and fixed categories, never key names the
-  model chose; rule messages can quote values that passed schema validation. Accepted AI output
-  is stored in the escalation queue, not in the log.
+- Records hold IDs, hashes, stages, reasons, reviewer names and notes. For the shipped
+  contracts, Guardrail's stored validation errors use trusted schema field names and fixed
+  categories, never key names the model chose; rule messages can quote values that passed schema
+  validation. A custom contract does not necessarily inherit this: in a field typed as a union of
+  models, the location after the union branch is shown unchecked, so an unknown key inside it
+  can appear in the error text. Accepted AI output is stored in the escalation queue, not in the
+  log.
+- A log that is not valid UTF-8 fails verification (`line N: not valid UTF-8 (byte offset K)`),
+  reported by position only, and every reader fails closed (P5-R3). The file is never repaired,
+  truncated or deleted.
 - Timestamps come from the local clock and are not independently trusted.
 - With real data these records could include personal information. No encryption, access control or retention policy is implemented.
 

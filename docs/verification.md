@@ -10,12 +10,12 @@ audit or a certification.
 
 | Evidence | Result | Reproduce |
 |---|---|---|
-| Automated test suite | **541 passed**, network access blocked | `pytest` |
+| Automated test suite | **569 passed**, network access blocked | `pytest` |
 | Lint | clean | `ruff check .` |
 | Guardrail adversarial corpus | **47 cases**: 43 REJECT, 4 ESCALATE, **0 PROCEED** | `pytest tests/guardrail/test_guardrail_negative_corpus.py` |
 | DeskFlow negative fixtures | **20 cases**: 18 REJECT, 2 ESCALATE, **0 PROCEED**, 0 side effects | `pytest tests/deskflow/test_deskflow_negatives.py` |
 | P3 acceptance criteria A1–A18 | 18 of 18 passed at P3 closure | the DeskFlow and Guardrail test files named in each criterion |
-| Safeguard-removal experiments (local) | every removal detected: 78 distinct removals, run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes; see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
+| Safeguard-removal experiments (local) | every removal detected: 88 distinct removals. At P5-R2, 78 were run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes); P5-R3 added 10 for its own fixes and repeated 38 earlier ones (see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
 | Deterministic demos | stdout and all state files byte-identical across clean directories | run `deskflow --fixed-clock demo --reset` twice in two directories and compare |
 | Documented demo output | [demo-output.md](demo-output.md) matches a fresh run byte for byte | `python scripts/demo_output.py --check`; also in `pytest` |
 | Offline operation | the demos run with network functions disabled | `pytest` blocks sockets for every test |
@@ -81,6 +81,20 @@ were run again and detected. In total that is 78 distinct removals. Two of the 4
 the same code, and one removal (DeskFlow's own reconciliation input check) was masked by the
 queue's check, which now runs first, until a test was added that covers DeskFlow's check as a
 separate layer.
+
+A second separate-session review, of P5-R2, had the same limits (same model family, machine and
+memory; not independent). It found that the execution gate accepted the complete audit records
+of a **rejection** once the queue file's state was edited to APPROVED and its checksum
+recomputed, so a refund a person had rejected could execute. It also found five Low issues:
+misleading messages after a partial reconciliation and from `review recover`, a traceback on an
+audit log that is not valid UTF-8, and three limitations that were not documented (historical
+reconciliation outcomes, diagnostics of custom union contracts, and restoring an older queue
+file). P5-R3 made the gate require affirmative evidence, corrected the messages, made invalid
+UTF-8 a verification failure and documented the rest in [limitations](limitations.md). It added
+10 removals of its own fixes, all detected; with the gate's new check removed, the
+rejected-refund reproduction executes again and its regression tests fail. The 25 P5-R2
+removals and 13 earlier removals covering audit and queue integrity, duplicate prevention and
+reconciliation were run again, and all were detected. That makes 88 distinct removals.
 
 The removal scripts are development tooling and are not part of the repository. The
 [case study](../case-studies/human-directed-ai-development.md) explains why these checks were required.

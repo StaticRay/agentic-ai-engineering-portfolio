@@ -137,9 +137,19 @@ Nothing is re-run or reversed, and a refused claim changes nothing. Details are 
 
 **Audit evidence.** Automatic authorizations, human decisions and reconciliations are recorded
 as an audit intent before the queue changes and a completion record after. An item without its
-completion record cannot execute, and the CLI reports an interrupted one as `INCOMPLETE` with
-exit status 1; `deskflow review recover ID --reviewer NAME` completes the record once the audit
-storage works again. See
+completion record cannot execute. A `review` command reports an interrupted transition as
+`INCOMPLETE` with exit status 1; in a batch, an audit failure is a shared failure, so the batch
+stops with exit status 3. `deskflow review recover ID --reviewer NAME` completes the record once
+the audit storage works again. Only an approval or the automatic policy authorization can make an
+item executable (P5-R3): the records of a rejection never do, even if the queue file's state is
+edited. If a reconciliation settles the ledger but the queue cannot be saved, the CLI reports
+`INCOMPLETE (ledger settled, queue not saved)`, not a refusal; reconcile again with the outcome
+the ledger shows.
+
+A replay's `ALREADY HANDLED` means only that a ticket already has a queue item. An AUTHORIZED or
+APPROVED item in that list may still be missing its completion record: `deskflow review execute
+ID` shows its real state, and the
+[investigation steps](../../docs/execution-lifecycle.md#crash-windows) explain what to do. See
 [Guardrail's authorization evidence](../guardrail/README.md#authorization-evidence).
 
 The tests count the two layers separately: how often Guardrail invoked an action, and how many
@@ -197,6 +207,9 @@ AUTO-0002's own execution key, which is refused with `IdempotencyConflict`.
   deliberate edits. The audit log is tamper-evident, not tamper-proof. The queue, the ledger
   and the audit log are separate files written one after another, never atomically together;
   an interrupted transition is detected and left unexecutable, and repair is manual.
+- The ledger and the business checks add duplicate protection when the queue file alone is
+  restored from an older copy, but a coordinated rollback of all four state files is not
+  detected.
 - Reviewer names are self-asserted. There is no authentication or authorization. A reviewer name
   must be 1-64 printable characters after trimming. Notes and reconciliation evidence are limited
   to 1,000 characters. Longer or invalid input is refused before anything changes; it is never

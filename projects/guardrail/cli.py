@@ -238,7 +238,8 @@ def _recover(queue: EscalationQueue, args, out: Out) -> int:
         out(f"{args.id}: audit record completed ({', '.join(written)}); recovered by "
             f"{args.reviewer!r}. Nothing else changed.")
     else:
-        out(f"{args.id}: nothing to recover; its audit records are complete")
+        out(f"{args.id}: nothing to recover; every saved transition has its audit records. "
+            f"The item is {queue.get(args.id).state}.")
     return 0
 
 

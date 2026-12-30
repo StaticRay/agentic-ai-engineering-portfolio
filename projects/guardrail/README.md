@@ -261,9 +261,18 @@ steps (P5-R2):
 
 The evidence hash covers the item id and kind, the contract and policy identity, the binding
 hash, the transition id, the decision or outcome, the reviewer and note, and the time.
-Execution requires a completion record in a log that verifies, whose hash matches the item as
-stored now. APPROVED or AUTHORIZED alone is not executable: a missing, mismatched or foreign
-record refuses execution, and a log that fails verification fails closed.
+Execution requires **affirmative** evidence (P5-R3): a human `approve` decision whose own
+transition moved the item from PENDING to APPROVED, or the automatic policy authorization the
+item was created with. A rejection, a reconciliation or a recovery record never authorizes
+anything. That evidence needs both its intent and its completion record, in a log that
+verifies, with a hash that matches the item as stored now. APPROVED or AUTHORIZED alone is not
+executable: a missing, mismatched or foreign record refuses execution, and a log that fails
+verification (including one that is not valid UTF-8) fails closed with exit status 1.
+
+Before P5-R3, a review found that the records of a *rejection* were accepted once the queue
+file's state had been edited to APPROVED and its checksum recomputed; that refund executed while
+the audit log still said "reject". The gate now refuses it, and a regression test runs the same
+sequence through the CLI.
 
 If the intent cannot be written, nothing changes and the command reports a refusal. If the
 completion cannot be written, the new state is saved but **incomplete**: the CLI reports
@@ -271,7 +280,9 @@ completion cannot be written, the new state is saved but **incomplete**: the CLI
 After the audit storage is fixed, `review recover ID --reviewer NAME` appends the missing
 completion record, but only when the matching intent exists. It never changes the queue, never
 runs an action, and does nothing on a complete item. An intent with no saved transition is
-only an attempt: it authorizes nothing.
+only an attempt: it authorizes nothing. Recovery completes the record of whatever was decided: it
+cannot turn a rejection into an approval. It also cannot recreate the record of a created,
+superseded or blocked item, so for those the `INCOMPLETE` message does not suggest it.
 
 Items saved by an earlier format (queue format before 4) that are already APPROVED or
 AUTHORIZED have no evidence. They are refused, not grandfathered; a person decides afresh on a
@@ -303,7 +314,8 @@ Reconciliation records a fact with a named reviewer and evidence. It never runs 
 and never moves the item back to APPROVED.
 
 **No exactly-once guarantee.** This is single-process local persistence, not a distributed
-transaction. Guardrail guarantees at most one *automatic* invocation per approval, nothing more.
+transaction. Guardrail guarantees at most one *automatic* invocation per approval, nothing more,
+and only while the queue file is not replaced by an older copy (see Limitations).
 In a crash window the downstream action may or may not have happened. A production integration
 needs a downstream system that honours the idempotency key and can be queried for the outcome.
 
@@ -333,8 +345,15 @@ access control, retention or deletion policy. A real deployment would need data 
 - **Audit evidence is consistency checking, not proof.** The queue and the audit log are two
   local files written one after the other. The two-step records make an interrupted transition
   visible and keep it unexecutable; they do not make the two writes atomic, and repair is a
-  manual `review recover`. The evidence hash is not a signature: someone who can write both
-  files can forge a matching pair.
+  manual `review recover`. Checksums and evidence hashes are not signatures or authenticated
+  storage. Someone who can write the audit log can append a valid-looking chain, so anyone who
+  can write both files can forge any decision.
+- **Restoring an older queue file is not detected.** Editing only the queue file cannot turn a
+  rejection into an approval, but replacing the queue file with an older copy can: an item that
+  was APPROVED when the copy was taken becomes executable again, and Guardrail alone invokes its
+  action a second time, under the same idempotency key. Queue files must never be restored
+  independently of the audit log. Guardrail does not resist deliberate rollback of its files;
+  only a downstream system that honours the key prevents the duplicate.
 - **No exactly-once execution.** See the crash windows above.
 - **A time-of-check to time-of-use window remains.** Revalidation happens immediately before the
   action, but the business context can still change between that check and the downstream
