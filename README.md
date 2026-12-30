@@ -1,5 +1,7 @@
 # Agentic AI Engineering Portfolio
 
+[![CI](https://github.com/StaticRay/agentic-ai-engineering-portfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/StaticRay/agentic-ai-engineering-portfolio/actions/workflows/ci.yml)
+
 **Michael Weckle** · [github.com/StaticRay](https://github.com/StaticRay)
 
 Two Python applications that show how AI output can be made safe to act on in a business
@@ -60,18 +62,17 @@ No API key or paid service is needed. Compare your output with the
 
 ## Verification completed so far
 
-- **713 automated tests pass locally**, on Python 3.14 only.
+- **713 automated tests pass** in GitHub Actions on Linux and Windows with Python 3.11, 3.12 and 3.13,
+  and locally on Windows with Python 3.14. CI also runs lint, documentation and demo checks, secret
+  scans and a dependency vulnerability audit.
 - **67 adversarial and negative test cases** (bad, risky or manipulated AI output) produced **0 PROCEED** verdicts.
 - **Safeguard-removal experiments (local):** safeguards were removed from a copy of the code one at
   a time to confirm that a test fails. After tests were added for the gaps this found, every removal
   is detected except one redundant check, where a second check refuses the same input. The removal
   scripts are not distributed. See [verification](docs/verification.md#safeguard-removal-experiments).
 - **Deterministic, offline demos.** The documented output is checked byte for byte, and installs from a fresh clone have been checked.
-- **Not done yet:**
-  - remote CI (GitHub Actions);
-  - Python 3.11–3.13;
-  - independent QA (the secret scan with gitleaks 8.30.1, files and full history, found 0
-    leaks, but it was run during the AI-assisted reviews, not by an independent reviewer).
+- **Not done:** independent QA. The reviews and secret scans were AI-assisted or automated, not run by
+  an independent reviewer.
 
 Details: [verification evidence](docs/verification.md).
 
@@ -109,7 +110,7 @@ defects this process caught before they were committed. How the work was split i
 - **No exactly-once guarantee.** At most one *automatic* attempt is made per authorization while
   the local audit log is intact, and uncertain outcomes go to a person. See [limitations](docs/limitations.md).
 - **Not independently verified.** There has been no independent QA or security certification,
-  remote CI has not run yet, and Python 3.11–3.13 is untested.
+  and macOS is untested.
 - **Not a claim of sole authorship or professional experience.** The code was written by AI under
   my direction, as described above. This repository is not evidence of professional
   software-engineering employment.

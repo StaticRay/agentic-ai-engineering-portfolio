@@ -2,9 +2,29 @@
 
 What has been checked, how to reproduce it, and what has **not** been checked yet.
 
-All evidence below is **local**. It comes from runs on the developer's machine on Python 3.14,
-and from fresh local clones. **No remote CI has run yet**, and nothing here is an independent
+Evidence comes from two places: [GitHub Actions](#github-actions-ci), and [local runs](#completed-local)
+on the developer's machine on Python 3.14, including fresh clones. Nothing here is an independent
 audit or a certification.
+
+## GitHub Actions CI
+
+The [workflow](../.github/workflows/ci.yml) runs on every push to `main`. The table shows its first run,
+[52681534032](https://github.com/StaticRay/agentic-ai-engineering-portfolio/actions/runs/52681534032) on commit `edd04c3`, 2026-12-29. The badge in the [README](../README.md) shows the
+latest result.
+
+| Job | Linux | Windows |
+|---|---|---|
+| Python 3.11 | 713 passed | 713 passed |
+| Python 3.12 | 713 passed | 713 passed |
+| Python 3.13 | 713 passed | 713 passed |
+
+Each of these six jobs also installs the package cleanly (non-editable), confirms that the installed
+files match the repository, and runs lint, the documentation link check, the exact demo-output check
+and a comparison of two demo runs, whose output and state files must be identical.
+
+A seventh job found **0** problems with the repository scanner and gitleaks 8.30.1 (files and full
+history), and **0 known vulnerabilities** with pip-audit 2.10.1 in the installed runtime and
+development packages. The private term list is not available to CI; that scan is local.
 
 ## Completed (local)
 
@@ -21,6 +41,8 @@ audit or a certification.
 | Offline operation | the demos run with network functions disabled | `pytest` blocks sockets for every test |
 | Documented commands | 27 commands (besides installation, `pytest` and the scanners) give the expected exit status. Two exit with 1 by design: the DeskFlow reconcile that the README documents as refused, and the Guardrail reconcile syntax example, which is refused when run after the walkthrough because that item has already executed. | the commands in the READMEs and the [walkthrough](walkthrough.md) |
 | Documentation links | 0 broken local links or anchors | `python scripts/check_links.py` |
+| Mermaid diagrams | all 8 render on GitHub, checked by eye by Michael on 2026-12-29 at commit `edd04c3`; they also render locally with Mermaid 11.17.2 | open the pages on GitHub |
+| Dependency audit | 0 known vulnerabilities in the 12 pinned runtime and development packages (pip-audit 2.10.1, PyPI and OSV data, 2026-12-29) | `pip-audit` (not part of the repository); also in CI |
 | Checkout line endings | `.gitattributes` makes every checkout use LF. A checkout with `core.autocrlf=true` (the Git for Windows default) keeps the demo output page LF, so the exact check still passes. | `pytest tests/test_repo_portability.py` |
 | Fresh-clone install | at the final P5 commit: a non-editable install from a fresh clone passed the full suite, lint and every documented command, and the installed files were identical to the commit | `git clone`, `pip install .`, `pytest` |
 | Sensitive-information scans | 0 findings in the files and the full Git history, including a private term list supplied by file | `python scripts/scan_sensitive.py --history` |
@@ -166,12 +188,10 @@ The removal scripts are development tooling and are not part of the repository. 
 
 | Item | Status |
 |---|---|
-| Python 3.11, 3.12, 3.13 | **untested.** Packaging allows 3.11+, but only 3.14 has run. |
-| GitHub Actions CI | **has not run.** `.github/workflows/ci.yml` (Python 3.11–3.13, tests, lint, scan) exists but has never executed on GitHub. |
+| macOS | **untested** |
 | Independent source-code QA | **not done** |
-| Mermaid diagrams on GitHub | **not verified.** The diagrams were checked against the code, and the link checker confirms their basic structure, but they have not been rendered locally or on GitHub. Rendering is to be checked on GitHub before public release. |
 | Candidate competency exercises | **not complete.** Michael's hands-on exercises for each milestone have not been completed yet. |
 | Live AI behaviour | **not tested**, because no live provider is implemented |
 
-Until these are done, nothing in this repository should be read as evidence of CI success,
-cross-version compatibility or independent review.
+Nothing in this repository should be read as evidence of independent review, certification or
+production readiness.

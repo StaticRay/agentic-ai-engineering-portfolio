@@ -1,8 +1,7 @@
 # Walkthrough: run it and know what you are looking at
 
-About five minutes. No API key, network access or paid service is needed. The packaging requires
-Python 3.11 or newer, but only Python 3.14 has been tested so far (see
-[verification](verification.md)).
+About five minutes. No API key, network access or paid service is needed. It requires
+Python 3.11 or newer and is tested on Linux and Windows (see [verification](verification.md)).
 
 ## 1. Install
 

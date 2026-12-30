@@ -32,7 +32,7 @@ def test_env_example_contains_no_values_for_secrets():
 def test_package_metadata():
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert meta["requires-python"] == ">=3.11"
-    assert meta["license"] == {"text": "MIT"}
+    assert meta["license"] == "MIT"
     # The mock path must not depend on any vendor SDK.
     assert not any(dep.startswith(("anthropic", "openai")) for dep in meta["dependencies"])
 

@@ -170,7 +170,6 @@ defect defeated one of two independent protections. It was caught before the cod
 **They do not show:**
 - production use, live AI models, scale or real customers;
 - independent QA or a security certification;
-- remote CI, which has not run yet;
 - that I wrote or manually reviewed every line of code.
 
 The evidence is listed in [verification](../docs/verification.md), and the remaining gaps in

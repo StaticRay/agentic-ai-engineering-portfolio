@@ -26,13 +26,12 @@ Kept current at every milestone.
 
 ## Not yet verified
 
-- The GitHub Actions workflow (`.github/workflows/ci.yml`) has **not yet run on GitHub**.
-- Python 3.11, 3.12 and 3.13 compatibility is **unverified** until CI runs. Local testing used Python 3.14.
-- gitleaks 8.30.1 has been run locally on the files and the full Git history (0 findings), during
-  the AI-assisted reviews. It has not been run by an independent reviewer or in CI.
-- No independent source-code QA has been done yet.
-- The Mermaid diagrams have not been rendered, locally or on GitHub. They were checked against
-  the code, and `scripts/check_links.py` checks their basic structure only.
+- **macOS** has not been tested. CI covers Linux and Windows on Python 3.11, 3.12 and 3.13. Python 3.14
+  has been tested on Windows only, locally.
+- No independent source-code QA has been done yet. The secret scans, the reviews and the dependency
+  audit were automated or AI-assisted.
+- Dependencies have minimum versions, not locked ones, so a later installation can resolve to versions
+  that were not tested. A dependency audit covers known vulnerabilities on the day it runs.
 
 ## What is not claimed
 
@@ -46,8 +45,8 @@ Nothing in this repository claims:
 - **Real customer transactions.** All data is synthetic, and every action is simulated.
 - **Live AI integration.** Only the scripted mock provider exists.
 - **Independent QA**, or a **security certification** of any kind.
-- **Remote CI results.** CI has not run yet.
-- **Compatibility with untested Python versions.** Only 3.14 has been tested.
+- That a **passing CI run** proves more than the checks it contains.
+- **Compatibility with untested Python versions.** Only 3.11 to 3.14 have been tested, as listed above.
 - **Exactly-once external execution.**
 
 ## By design
