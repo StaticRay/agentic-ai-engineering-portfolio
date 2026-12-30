@@ -66,6 +66,14 @@ recomputed from the item as it is stored now (``require_authorization_evidence``
 records never authorize execution, whatever the stored state says. A missing, mismatched or
 foreign record, or a log that fails verification, refuses execution. ``recover`` lets a named
 person complete an incomplete transition, and only when the matching intent record exists.
+
+**Validity (P5-R4, NF-7).** Evidence that a *yes* was given does not show that it still holds, and
+the queue's ``state`` cannot show it either: an edit or an older copy of the file resets it. So
+``require_current_authorization`` also reads what the same log says about the item: a record that
+its action started or finished, that it was superseded or blocked, a different decision, a
+replacement the queue does not hold, or a different subject all refuse execution. This works only
+for what reached the log. Someone who can also roll back or rewrite the log is not detected.
+
 Items written before format 4 carry no transition id; their pending items can be decided
 normally, but an APPROVED or AUTHORIZED legacy item is refused, never grandfathered.
 
@@ -91,8 +99,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from portfolio_core.audit import AuditError, AuditLog, verified_records
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from portfolio_core.audit import AuditError, AuditLog, AuditRecord, verified_records
+from pydantic import BaseModel, ConfigDict, Field
 
 from guardrail.fingerprint import plain, sha256_of
 
@@ -295,6 +303,17 @@ EVIDENCE_EVENTS = {
 RECOVERABLE_EVENTS = frozenset(complete for _intent, complete in EVIDENCE_EVENTS.values())
 
 
+# Records that end an authorization: its action was started, or it was replaced or blocked. Each is
+# written only after the execution gate has accepted the item once (P5-R4, NF-7).
+# ``execution.requested`` is deliberately absent: it precedes the save of EXECUTING, so when that
+# save fails the action was not invoked and the same authorization may be tried again.
+ENDING_EVENTS = frozenset({
+    "execution.started", "execution.executed", "execution.outcome_unknown",
+    "execution.execution_failed", "execution.reconcile_requested", "execution.reconciled",
+    "escalation.superseded", "escalation.blocked",
+})
+
+
 def _identity(item: EscalationItem) -> dict[str, Any]:
     binding = item.binding or {}
     # The reviewed output is bound through ``binding_sha256`` (the binding holds its hash). The
@@ -362,6 +381,46 @@ def _not_affirmative(item: EscalationItem) -> str | None:
     return f"a {item.kind} item has no authorization to execute"
 
 
+def _transition_conflict(item: EscalationItem, evidence_type: str,
+                         records: list[AuditRecord]) -> str | None:
+    """Why the log contradicts the item's stored transition, or None (P5-R4, NF-7 / NF-8).
+
+    An item is decided (or authorized, or reconciled) once, so a *different* completed transition
+    of the same type, or a different one requested after this one, means the stored item is not
+    the latest state. An earlier request that was never completed is a harmless failed attempt.
+    """
+    digest = evidence_sha256(item, evidence_type)
+    intent, complete = EVIDENCE_EVENTS[evidence_type]
+    own = [r for r in records if r.data.get("id") == item.id]
+    if any(r.event == complete and r.data.get("evidence_sha256") != digest for r in own):
+        return f"the audit log records a different completed {evidence_type} for it"
+    requests = [r for r in own if r.event == intent]
+    if requests and requests[-1].data.get("evidence_sha256") != digest:
+        return f"the audit log records a later, different {evidence_type} request for it"
+    return None
+
+
+def _ended(item: EscalationItem, records: list[AuditRecord]) -> str | None:
+    """The record showing that the item's authorization was used, replaced or blocked."""
+    ending = next((r for r in records
+                   if r.event in ENDING_EVENTS and r.data.get("id") == item.id), None)
+    if ending is None:
+        return None
+    return f"the audit log already holds {ending.event} for it (record {ending.seq})"
+
+
+def _subject_problem(item: EscalationItem, records: list[AuditRecord], *,
+                     required: bool) -> str | None:
+    """NF-10: the subject selects the context and the target, so it must be the recorded one."""
+    named = {str(r.data["subject"]) for r in records
+             if r.data.get("id") == item.id and "subject" in r.data}
+    if named - {item.subject}:
+        return "its subject differs from the one in the audit log"
+    if required and not named:
+        return "the audit log does not record its subject"
+    return None
+
+
 def evidence_sha256(item: EscalationItem, evidence_type: str) -> str | None:
     evidence = transition_evidence(item, evidence_type)
     return None if evidence is None else sha256_of(evidence)
@@ -392,18 +451,21 @@ class EscalationQueue:
             if _items_hash(raw_items) != envelope["items_sha256"]:
                 raise QueueCorruptedError("items hash mismatch: the file was modified or damaged")
             items = [EscalationItem.model_validate(i) for i in raw_items]
+            bindings = [None if i.binding is None else sha256_of(i.binding) for i in items]
         except QueueCorruptedError:
             raise
-        except (json.JSONDecodeError, KeyError, TypeError, AttributeError, ValidationError,
-                UnicodeDecodeError) as exc:
+        except (KeyError, TypeError, AttributeError, ValueError, RecursionError) as exc:
+            # ValueError covers JSON, UTF-8 and schema errors, an integer beyond Python's digit
+            # limit, an unpaired surrogate and NaN in a binding; RecursionError is extreme
+            # nesting (P5-R4, NF-9). Reported by type only, never by content.
             raise QueueCorruptedError(f"queue file is unreadable ({type(exc).__name__})") from exc
         result: dict[str, EscalationItem] = {}
-        for item in items:
+        for item, binding_sha in zip(items, bindings, strict=True):
             if item.id in result:
                 raise QueueCorruptedError(f"duplicate escalation id {item.id}")
             if item.raw_output is not None and _text_hash(item.raw_output) != item.raw_sha256:
                 raise QueueCorruptedError(f"{item.id}: stored output does not match its hash")
-            if item.binding is not None and sha256_of(item.binding) != item.binding_sha256:
+            if item.binding is not None and binding_sha != item.binding_sha256:
                 raise QueueCorruptedError(f"{item.id}: stored binding does not match its hash")
             if (item.decision is not None and item.kind == "review_decision"
                     and item.decision.binding_sha256 != item.binding_sha256):
@@ -499,11 +561,44 @@ class EscalationQueue:
                 f"{item_id} is {item.state}, but the audit log has no matching {event} record; "
                 f"not executed. Run 'review recover {item_id}' if the decision was really made")
 
+    def require_current_authorization(self, item_id: str) -> str | None:
+        """Refuse unless the authorization is still valid: not used, replaced or contradicted.
+
+        ``require_authorization_evidence`` shows that a *yes* was given; this shows that nothing
+        in the same verified log ended it since (P5-R4, NF-7). The queue's ``state`` is not
+        trusted for that, because an older copy or an edit of the queue file resets it.
+
+        Returns the id of a replacement whose supersession was interrupted, if there is one. The
+        caller must then finish the supersession and must not execute the item.
+        """
+        item = self.get(item_id)
+        records = verified_records(self.audit.path)
+        evidence_type = "authorization" if item.kind == "auto_execution" else "decision"
+        replacement = self.replacement_for(item_id)
+        problem = (_ended(item, records)
+                   or _transition_conflict(item, evidence_type, records)
+                   or _subject_problem(item, records, required=True))
+        if problem is None and replacement is None and self._replaced_in_log(item, records):
+            problem = "the audit log records a replacement for it that the queue does not hold"
+        if problem is not None:
+            raise AuthorizationEvidenceError(
+                f"{item_id} is {item.state}, but {problem}; its authorization is no longer valid "
+                "and it was not executed")
+        return None if replacement is None else replacement.id
+
+    @staticmethod
+    def _replaced_in_log(item: EscalationItem, records: list[AuditRecord]) -> bool:
+        return any(r.data.get("supersedes") == item.id for r in records
+                   if r.event in ("escalation.created", "execution.authorized"))
+
     def recover(self, item_id: str, reviewer: str) -> list[str]:
         """Complete an incomplete transition's audit record. Never changes queue state.
 
         Only possible when the intent record with the same evidence hash exists: it proves the
-        transition was requested exactly as saved. Returns the completion events written (empty
+        transition was requested exactly as saved. Refused when the log contradicts the saved
+        transition, or when it would complete an authorization that has already ended (P5-R4,
+        NF-8). A reconciliation only records an effect that is already settled, so a used
+        authorization does not stop its recovery. Returns the completion events written (empty
         when nothing was missing). Repeating it is harmless.
         """
         reviewer = checked_reviewer(reviewer)
@@ -521,6 +616,15 @@ class EscalationQueue:
                 raise DecisionError(
                     f"{item_id}: no {EVIDENCE_EVENTS[evidence_type][0]} record matches the saved "
                     f"{evidence_type}; it cannot be completed and stays non-executable")
+            records = verified_records(self.audit.path)
+            problem = _transition_conflict(item, evidence_type, records)
+            if problem is None and evidence_type != "reconciliation":
+                problem = _ended(item, records) or _subject_problem(item, records, required=False)
+                if problem is None and self._replaced_in_log(item, records):
+                    problem = "the audit log records a replacement for it"
+            if problem is not None:
+                raise DecisionError(f"{item_id}: {problem}; the saved {evidence_type} cannot be "
+                                    "completed")
             missing.append((evidence_type, digest))
         if applicable == 0:
             raise DecisionError(f"{item_id} has no transition evidence to recover (queue format "
@@ -657,6 +761,7 @@ class EscalationQueue:
             existing = self._find("auto_execution", subject, raw_output, binding_sha)
             if existing is not None:
                 return existing.id
+            self._refuse_logged_authorization(subject, _text_hash(raw_output), binding_sha)
         item_id = self._next_id("auto_execution")
         ts = self._clock().isoformat()
         item = EscalationItem(
@@ -681,6 +786,22 @@ class EscalationQueue:
             "binding_sha256": binding_sha, "supersedes": supersedes,
         }, f"{item_id} (AUTHORIZED)")
         return item_id
+
+    def _refuse_logged_authorization(self, subject: str, raw_sha256: str,
+                                     binding_sha256: str) -> None:
+        """P5-R4, NF-6: the queue lost or changed an automatic item that the log still records.
+
+        ``execution.authorized`` is written only after the item is saved, so a matching record
+        without a matching item means the queue file was edited, deleted or replaced.
+        """
+        wanted = (subject, raw_sha256, binding_sha256)
+        for r in verified_records(self.audit.path):
+            if r.event == "execution.authorized" and wanted == (
+                    r.data.get("subject"), r.data.get("raw_sha256"),
+                    r.data.get("binding_sha256")):
+                raise AuthorizationEvidenceError(
+                    f"the audit log already holds an automatic authorization of this output "
+                    f"({r.data.get('id')}) that the queue does not; not authorized again")
 
     # ------------------------------------------------------------------ transitions
     def _transition(self, item_id: str, to: State, actor: str, note: str = "", *,
@@ -718,6 +839,12 @@ class EscalationQueue:
             raise DecisionError(
                 f"{decision!r} is not allowed for a {item.kind} escalation; allowed: {allowed}"
             )
+        records = verified_records(self.audit.path)
+        problem = _subject_problem(item, records, required=False)
+        if any(r.event == "escalation.decided" and r.data.get("id") == item_id for r in records):
+            problem = "the audit log already holds a completed decision for it"
+        if problem is not None:  # P5-R4: the queue file is older than the log, or was edited
+            raise DecisionError(f"{item_id} is PENDING, but {problem}; nothing was recorded")
         transition_id = f"{item_id}:decision:{len(item.history) + 1}"
         recorded = HumanDecision(decision=decision, reviewer=reviewer, note=note,
                                  ts=self._clock().isoformat(), binding_sha256=item.binding_sha256,
@@ -727,7 +854,8 @@ class EscalationQueue:
         evidence = {"id": item_id, "transition_id": transition_id, "evidence_sha256": digest}
         # 1. intent: if it fails, nothing is saved and the decision was not made.
         self._append("escalation.decision_requested", actor, {
-            **evidence, "decision": decision, "binding_sha256": item.binding_sha256})
+            **evidence, "subject": item.subject, "decision": decision,
+            "binding_sha256": item.binding_sha256})
         # 2. state, 3. completion.
         self._transition(item_id, target, actor, note, decision=recorded,
                          transition_id=transition_id)

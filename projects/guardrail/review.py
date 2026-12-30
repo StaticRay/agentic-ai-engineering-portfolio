@@ -13,8 +13,10 @@ The core follows these steps:
 1. The item must have the right kind and state (APPROVED or AUTHORIZED), and its decision or
    authorization must be bound to the item's binding. The state alone is not enough (P5-R2,
    FR-01): the verified audit log must hold the decision's or authorization's completion record,
-   bound to the item as stored now. Otherwise ``AuthorizationEvidenceError`` refuses, and nothing
-   changes.
+   bound to the item as stored now, and nothing in that log may show that the authorization was
+   used, replaced, blocked or contradicted since (P5-R4, NF-7). Otherwise
+   ``AuthorizationEvidenceError`` refuses, and nothing changes. If an earlier supersession was
+   interrupted after its replacement was saved, it is finished here and nothing executes.
 2. The Guardrail is chosen by the item's stored contract name from a trusted
    ``GuardrailRegistry`` (G2). AI output never chooses the contract.
 3. The current context comes from the caller, or from a ``context_resolver`` called now (G3).
@@ -30,7 +32,9 @@ The core follows these steps:
      limited to ``MAX_AUTO_SUPERSESSIONS``; past that the item is BLOCKED. Each call performs
      at most one supersession and then returns, so there is no loop.
 6. Otherwise ``execution.requested`` is audited and **EXECUTING** is persisted *before* the
-   action runs (D6). If either fails, the action is not invoked.
+   action runs (D6). If either fails, the action is not invoked and the item stays ready. Then
+   ``execution.started`` is audited: the durable evidence that the authorization is used. If that
+   fails, the action is not invoked either, but the item stays EXECUTING until reconciled.
 7. The action receives ``execution_key(item)``, a stable idempotency key.
    * It returns: EXECUTED. If that write fails, the item stays EXECUTING, is never re-run
      automatically, and the result reports ``state_recorded=False``.
@@ -45,7 +49,9 @@ ticket-local outcomes (VALIDATION, INTERNAL).
 
 This is single-process local persistence, not a distributed transaction. **Exactly-once
 external execution is not guaranteed.** At most one *automatic* invocation per authorization
-or approval is. A time-of-check to time-of-use window remains between revalidation and the
+or approval is, as long as the audit log is intact: a queue file that was edited or restored
+alone is caught by comparing it with the log, but restoring both files together is not. A
+time-of-check to time-of-use window remains between revalidation and the
 downstream action. A real integration needs the downstream system to honour the idempotency
 key, to detect repeated business operations, and to provide a way to look up what happened.
 """
@@ -316,6 +322,11 @@ def _execute_core(queue: EscalationQueue, registry: GuardrailRegistry, item_id: 
     if not _bound(item):
         raise DecisionError(f"{item_id} has no approval bound to a stored output")
     queue.require_authorization_evidence(item_id)  # before anything may change
+    replacement = queue.require_current_authorization(item_id)  # not used, replaced, contradicted
+    if replacement is not None:
+        reason = "an interrupted supersession was completed; the replacement decides"
+        queue.supersede(item_id, replacement, reason)
+        return ExecutionResult(item_id, False, State.SUPERSEDED, reason, replacement)
     if item.raw_sha256 != item.binding.get("output_sha256"):
         reason = "stored output does not match the approved output"
         queue.block(item_id, reason)
@@ -366,6 +377,15 @@ def _execute_core(queue: EscalationQueue, registry: GuardrailRegistry, item_id: 
     except (OSError, DecisionError, QueueCorruptedError) as exc:
         raise GuardrailQueueError(
             f"could not persist EXECUTING for {item_id}; action NOT invoked") from exc
+
+    # Durable evidence that this authorization is used, written before the action can have any
+    # effect. ``execution.requested`` cannot be that evidence: it precedes the save above.
+    try:
+        queue.audit.append("execution.started", "guardrail", {"id": item_id, "execution_key": key})
+    except (AuditError, OSError) as exc:
+        raise GuardrailAuditError(
+            f"audit unavailable; {item_id} is EXECUTING but its action was NOT invoked. Restore "
+            f"audit storage, then reconcile {item_id} as failed") from exc
 
     # The only automatic invocation for this approval or authorization.
     try:

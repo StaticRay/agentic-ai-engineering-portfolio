@@ -10,12 +10,12 @@ audit or a certification.
 
 | Evidence | Result | Reproduce |
 |---|---|---|
-| Automated test suite | **569 passed**, network access blocked | `pytest` |
+| Automated test suite | **649 passed**, network access blocked | `pytest` |
 | Lint | clean | `ruff check .` |
 | Guardrail adversarial corpus | **47 cases**: 43 REJECT, 4 ESCALATE, **0 PROCEED** | `pytest tests/guardrail/test_guardrail_negative_corpus.py` |
 | DeskFlow negative fixtures | **20 cases**: 18 REJECT, 2 ESCALATE, **0 PROCEED**, 0 side effects | `pytest tests/deskflow/test_deskflow_negatives.py` |
 | P3 acceptance criteria A1–A18 | 18 of 18 passed at P3 closure | the DeskFlow and Guardrail test files named in each criterion |
-| Safeguard-removal experiments (local) | every removal detected: 88 distinct removals. At P5-R2, 78 were run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes); P5-R3 added 10 for its own fixes and repeated 38 earlier ones (see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
+| Safeguard-removal experiments (local) | 88 distinct removals up to P5-R3, all detected; P5-R4 added 33 (all detected) and repeated 76 of the 88 (all detected). Of three further redundant checks, one removal is **not** detected (see below). At P5-R2, 78 were run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes); P5-R3 added 10 for its own fixes and repeated 38 earlier ones (see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
 | Deterministic demos | stdout and all state files byte-identical across clean directories | run `deskflow --fixed-clock demo --reset` twice in two directories and compare |
 | Documented demo output | [demo-output.md](demo-output.md) matches a fresh run byte for byte | `python scripts/demo_output.py --check`; also in `pytest` |
 | Offline operation | the demos run with network functions disabled | `pytest` blocks sockets for every test |
@@ -95,6 +95,32 @@ UTF-8 a verification failure and documented the rest in [limitations](limitation
 rejected-refund reproduction executes again and its regression tests fail. The 25 P5-R2
 removals and 13 earlier removals covering audit and queue integrity, duplicate prevention and
 reconciliation were run again, and all were detected. That makes 88 distinct removals.
+
+A third separate-session review, of P5-R3, had the same limits (not independent). It confirmed
+that fix and found that the gate checked only that an approval had been *given*: after an edit of
+the queue file's state, or with an older copy of the file, an approval that had already been
+executed ran a second time in Guardrail, and in DeskFlow a superseded approval paid a refund whose
+replacement a person had rejected. It also found four smaller issues: recovery of an abandoned
+approval after a rejection, tracebacks on some malformed state files, an item subject that was not
+checked, and three redundant checks without a test of their own. P5-R4 makes the gate compare the
+item with everything the verified log says about it. While reproducing the findings, P5-R4 found
+four more cases of the same kind and fixed them. Three need an edited queue file: a crash in the
+middle of an action, a used item set back to PENDING, and a used automatic item removed from the
+queue. The fourth needs no edit: if a supersession was interrupted after its replacement was
+saved, and the business data then returned to what had been approved, the old approval executed.
+The first case needed a new audit record, `execution.started`.
+
+P5-R4 added 33 removals of its own fixes, all detected, and repeated 76 of the earlier 88 (the
+other 12, from a separate-session review, were not repeated). All 76 were detected. Three of them needed
+their anchors narrowed, and one of those was masked by the new second check until a test was
+added that covers each check alone. The reviewer's three redundant checks were also tested: two
+(the approval transition's from-state and to-state) were missing a test, which now exists. The
+third, an early check that a decision is bound to a stored output, is still not detected, because
+loading the queue and the evidence gate both refuse the same input. It is kept as a second layer.
+A randomized check of short operation sequences (660 with injected write failures, 780 with edited or
+restored queue files) found no duplicate invocation and no valid authorization refused; on the
+P5-R3 code the same edited sequences produced duplicates. Like the removals, that script is not
+distributed.
 
 The removal scripts are development tooling and are not part of the repository. The
 [case study](../case-studies/human-directed-ai-development.md) explains why these checks were required.

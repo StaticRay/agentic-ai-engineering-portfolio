@@ -18,14 +18,18 @@ Both executable kinds then follow the same steps:
    PENDING -> APPROVED transition, or the automatic policy authorization. A rejection,
    reconciliation or recovery never counts. The verified audit log must hold that evidence's
    intent and completion records, with an evidence hash that matches the item as stored now
-   (P5-R2). The ready state alone is not enough.
+   (P5-R2). The ready state alone is not enough. The authorization must also still be **valid**
+   (P5-R4): if the same log shows that it was used, superseded, blocked, contradicted by another
+   decision or recorded for another subject, it is refused, whatever the queue file says.
 2. Current context is read from the trusted source (the context resolver).
 3. The stored output is re-evaluated through **every** stage. A hard failure means BLOCKED.
 4. The current binding (output, contract, policy, context, risk reasons) is compared with the
    authorized one. Any difference means SUPERSEDED, with exactly one replacement: a new automatic
    authorization if policy still allows it (at most 3 in a chain), otherwise a human review.
 5. `execution.requested` is audited and **EXECUTING is persisted**. If either fails, the action is
-   not invoked.
+   not invoked and the item stays ready. `execution.started` is then audited, as the durable
+   evidence that the authorization is used; if that fails, the action is not invoked and the
+   item stays EXECUTING until a person reconciles it.
 6. The action runs once, with the key `<item id>:<first 16 hex of the binding hash>`.
 7. The final state is persisted: EXECUTED, EXECUTION_FAILED (a definitive downstream refusal) or
    OUTCOME_UNKNOWN (anything else). Nothing is ever retried automatically.
@@ -49,6 +53,23 @@ stateDiagram-v2
     OUTCOME_UNKNOWN --> EXECUTED: reconciled
     OUTCOME_UNKNOWN --> EXECUTION_FAILED: reconciled
 ```
+
+## Which record proves what
+
+The queue's `state` says where an item is. The audit log is what the state is checked against.
+
+| Question | Audit record |
+|---|---|
+| Was a decision or authorization asked for? | `escalation.decision_requested`, `execution.authorization_requested`: an attempt only |
+| Was it given? | `escalation.decided` (approve), `execution.authorized`, with the matching request |
+| Was an execution attempted? | `execution.requested`: the action has **not** run yet; may be tried again |
+| Is it used? | `execution.started`, and every outcome or reconciliation record |
+| Was it withdrawn? | `escalation.superseded`, `escalation.blocked`, a replacement naming it in `supersedes`, or a different later decision |
+| How did it end? | `execution.executed`, `execution.execution_failed`, `execution.outcome_unknown`, `execution.reconciled` |
+
+Execution needs "given" and none of "used" or "withdrawn". Recovery (`review recover`) may complete
+the record of a decision only under the same condition. It may always complete the record of a
+reconciliation that nothing contradicts, since that describes a settled effect and enables none.
 
 ## Two layers of idempotency
 
@@ -74,6 +95,8 @@ Conversely, the business layer cannot tell whether a given approval was already 
 | queue save fails during reconcile, after the ledger is settled | unchanged (still uncertain) | settled | reported as `INCOMPLETE (ledger settled, queue not saved)`; fix storage, reconcile again with the ledger's outcome |
 | audit or queue write fails before EXECUTING | still ready; action not invoked | untouched | fix storage, execute again |
 | ledger unreadable or unwritable before the side effect | EXECUTION_FAILED | untouched | fix the ledger; the batch stopped |
+| audit write of `execution.started` fails | EXECUTING; action not invoked | untouched | fix storage, reconcile as failed |
+| crash after a replacement is saved, before the old item is | still ready, with a replacement | untouched | execute the old item: it becomes SUPERSEDED and nothing runs |
 | timeout or error after the side effect | OUTCOME_UNKNOWN | STARTED, effect recorded | reconcile from downstream evidence |
 | ledger write fails during or after the side effect | OUTCOME_UNKNOWN | STARTED; the effect may be unrecorded | reconcile; the batch stopped |
 | process dies during the action | EXECUTING | STARTED | reconcile |
@@ -125,6 +148,8 @@ or APPROVED item is missing its audit completion record. To investigate:
 ## What is not guaranteed
 
 - **No exactly-once execution.** This is single-process local persistence, not a transaction.
+- **No resistance to a coordinated rollback.** An edited or older queue file alone is caught by
+  the newer audit log. Rolling back the queue *and* the log to the same moment is not detected.
 - **A time-of-check to time-of-use window remains** between the final revalidation (step 3) and
   the side effect. Only a downstream system with conditional updates could close it.
 - Binding detects changes to contract and policy *names and versions*. Behaviour changes need a

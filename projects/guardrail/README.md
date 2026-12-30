@@ -221,7 +221,13 @@ no whitespace, `Decimal` as exact strings) and hashed with SHA-256. The decision
 | `context` and `context_sha256` | the business context changed (order total, status, refunded flag, ...) | SUPERSEDED + fresh review |
 | `risk_reasons` | a risk appeared, disappeared or changed wording | SUPERSEDED + fresh review |
 
-Before every execution: the decision must still be bound to the item; the stored output must
+The item's `subject` (which selects the context and the target) is not part of the binding. It is
+compared with the subject in the item's audit records instead, and a difference refuses the
+decision or execution (P5-R4). This matters for custom contracts: the shipped ones also check the
+ticket in their own rules.
+
+Before every execution: the authorization must still be valid according to the audit log (see
+[below](#authorization-evidence)); the decision must still be bound to the item; the stored output must
 match its hash; **every** stage runs again (risk included); and the current binding is compared
 with the approved one, field by field. A hard failure (schema, rule, permission or internal error)
 leaves the item **BLOCKED**, with no fresh review. A changed binding leaves it **SUPERSEDED**, and a
@@ -269,10 +275,28 @@ verifies, with a hash that matches the item as stored now. APPROVED or AUTHORIZE
 executable: a missing, mismatched or foreign record refuses execution, and a log that fails
 verification (including one that is not valid UTF-8) fails closed with exit status 1.
 
+**Given is not the same as still valid (P5-R4).** The records above prove that somebody said yes.
+They do not prove that the approval is unused, and neither does the queue's `state`, which an
+edit or an older copy of the file resets. So the gate also reads what the same verified log says
+about the item, and refuses when it finds:
+
+- `execution.started`, any outcome or any reconciliation: the authorization was used;
+- `escalation.superseded` or `escalation.blocked`: it was withdrawn;
+- a different completed decision, or a different decision requested later;
+- a replacement item that the queue does not hold, or a different subject.
+
+The refusal changes nothing. An item set back to PENDING cannot be decided a second time, and an
+automatic output that the log shows as authorized is not authorized again if its queue item has
+disappeared. `execution.requested` alone does **not** count as used: it is written before
+EXECUTING is saved, so if that save fails the action never ran and you may execute again.
+If a supersession was interrupted after its replacement was saved, the next `execute` finishes
+the supersession and runs nothing.
+
 Before P5-R3, a review found that the records of a *rejection* were accepted once the queue
 file's state had been edited to APPROVED and its checksum recomputed; that refund executed while
-the audit log still said "reject". The gate now refuses it, and a regression test runs the same
-sequence through the CLI.
+the audit log still said "reject". Before P5-R4, the same edit revived an approval that had
+already been executed or superseded. The gate now refuses both, and regression tests run the
+same sequences through the CLI.
 
 If the intent cannot be written, nothing changes and the command reports a refusal. If the
 completion cannot be written, the new state is saved but **incomplete**: the CLI reports
@@ -281,7 +305,10 @@ After the audit storage is fixed, `review recover ID --reviewer NAME` appends th
 completion record, but only when the matching intent exists. It never changes the queue, never
 runs an action, and does nothing on a complete item. An intent with no saved transition is
 only an attempt: it authorizes nothing. Recovery completes the record of whatever was decided: it
-cannot turn a rejection into an approval. It also cannot recreate the record of a created,
+cannot turn a rejection into an approval. It refuses when the log contradicts the saved decision
+(for example an abandoned approval followed by a rejection) or shows that the authorization has
+ended. Completing the record of a reconciliation stays possible, because that only describes an
+effect that is already settled. Recovery also cannot recreate the record of a created,
 superseded or blocked item, so for those the `INCOMPLETE` message does not suggest it.
 
 Items saved by an earlier format (queue format before 4) that are already APPROVED or
@@ -296,6 +323,8 @@ new item. PENDING items from earlier formats get full evidence when decided.
 | audit completion fails after the save | state saved but incomplete; not executable | fix the storage, then `review recover` |
 | audit write fails before execution | action not invoked; item stays APPROVED | fix the audit storage, run `execute` again |
 | persisting EXECUTING fails | action not invoked; item stays APPROVED | fix the storage, run `execute` again |
+| the `execution.started` record fails after EXECUTING is saved | action not invoked; item stays EXECUTING; the error says so | fix the audit storage, then `reconcile --outcome failed` |
+| process dies between a replacement's save and the old item's | both items look open | run `execute` on the old item: it becomes SUPERSEDED, nothing runs |
 | action raises | item becomes OUTCOME_UNKNOWN; never retried | check the downstream system, then `reconcile` |
 | process dies while the action runs | item stays EXECUTING; never retried | check the downstream system, then `reconcile` |
 | persisting EXECUTED fails after the action ran | item stays EXECUTING; reported as `state_recorded=False`; never retried | `reconcile --outcome succeeded` |
@@ -315,7 +344,7 @@ and never moves the item back to APPROVED.
 
 **No exactly-once guarantee.** This is single-process local persistence, not a distributed
 transaction. Guardrail guarantees at most one *automatic* invocation per approval, nothing more,
-and only while the queue file is not replaced by an older copy (see Limitations).
+and only while the audit log is intact (see Limitations).
 In a crash window the downstream action may or may not have happened. A production integration
 needs a downstream system that honours the idempotency key and can be queried for the outcome.
 
@@ -343,17 +372,22 @@ access control, retention or deletion policy. A real deployment would need data 
   The audit log is tamper-*evident*, not tamper-*proof*. See the
   [audit-log threat model](../../docs/audit-log.md).
 - **Audit evidence is consistency checking, not proof.** The queue and the audit log are two
-  local files written one after the other. The two-step records make an interrupted transition
+  local files written one after the other. Execution reads and verifies the whole log each time,
+  so its cost grows with the log. The two-step records make an interrupted transition
   visible and keep it unexecutable; they do not make the two writes atomic, and repair is a
   manual `review recover`. Checksums and evidence hashes are not signatures or authenticated
   storage. Someone who can write the audit log can append a valid-looking chain, so anyone who
   can write both files can forge any decision.
-- **Restoring an older queue file is not detected.** Editing only the queue file cannot turn a
-  rejection into an approval, but replacing the queue file with an older copy can: an item that
-  was APPROVED when the copy was taken becomes executable again, and Guardrail alone invokes its
-  action a second time, under the same idempotency key. Queue files must never be restored
-  independently of the audit log. Guardrail does not resist deliberate rollback of its files;
-  only a downstream system that honours the key prevents the duplicate.
+- **Restoring the queue and the audit log together is not detected.** Since P5-R4, an edited or
+  older queue file on its own cannot make a used, superseded, blocked or rejected item executable,
+  because the newer audit log contradicts it. If both files are rolled back to the same moment, or
+  the log is rewritten, they agree with each other and the approval runs again under the same
+  idempotency key. Only a downstream system that honours the key, or a log head hash kept somewhere
+  else, helps then. Back up and restore the two files together, never after an execution.
+- **The log can only contradict what reached it.** If writing `escalation.blocked`, or the
+  completion of a rejection, failed (reported as `INCOMPLETE`), an edited queue file can still undo
+  that one step; run `review recover` for the rejection promptly. An execution that was
+  interrupted under a version before P5-R4 left no `execution.started` record.
 - **No exactly-once execution.** See the crash windows above.
 - **A time-of-check to time-of-use window remains.** Revalidation happens immediately before the
   action, but the business context can still change between that check and the downstream

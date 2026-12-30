@@ -59,12 +59,14 @@ flowchart TB
     AUTH --> CORE
     APP --> CORE
     subgraph CORE[shared execution core]
-        C1[contract chosen from the<br/>trusted registry] --> C2[stored output hash checked]
+        C1[contract chosen from the<br/>trusted registry] --> C0{authorization given,<br/>and still valid in<br/>the audit log?}
+        C0 -- yes --> C2[stored output hash checked]
         C2 --> C3[current context read again<br/>+ every stage re-run]
         C3 --> C4{binding unchanged?}
-        C4 -- yes --> C5[execution.requested audited,<br/>EXECUTING persisted]
+        C4 -- yes --> C5[execution.requested audited,<br/>EXECUTING persisted,<br/>execution.started audited]
         C5 --> C6[action runs once<br/>with a stable key]
     end
+    C0 -- no --> RF[refused,<br/>nothing changes]
     C2 -- mismatch --> BL[BLOCKED]
     C3 -- hard failure --> BL
     C4 -- changed --> SUP[SUPERSEDED +<br/>one fresh review or authorization]

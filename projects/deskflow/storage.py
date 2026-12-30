@@ -34,7 +34,7 @@ def load_checked(path: Path, label: str, version: int) -> dict[str, Any]:
             raise SharedStorageError(f"{label}: checksum mismatch (file modified or damaged)")
     except SharedStorageError:
         raise
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         raise SharedStorageError(f"{label}: unreadable ({type(exc).__name__})") from exc
     if not isinstance(data, dict):
         raise SharedStorageError(f"{label}: unexpected content")

@@ -41,7 +41,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 GENESIS_HASH = "0" * 64
 _HASH_PATTERN = r"^[0-9a-f]{64}$"
@@ -129,14 +129,18 @@ def verify_log(path: str | Path, expected_head: str | None = None) -> Verificati
                 continue
             try:
                 record = AuditRecord.model_validate(json.loads(stripped))
-            except (json.JSONDecodeError, ValidationError) as exc:
+                digest = compute_hash(record.model_dump())
+            except (ValueError, RecursionError) as exc:
+                # P5-R4, NF-9. ValueError covers JSON and schema errors, an integer beyond
+                # Python's digit limit and an unpaired surrogate; RecursionError is extreme
+                # nesting. Reported by type and position only, never by content.
                 errors.append(f"line {line_no}: unreadable record ({type(exc).__name__})")
                 break
             if record.seq != count:
                 errors.append(f"line {line_no}: seq {record.seq} where {count} was expected")
             if record.prev_hash != prev:
                 errors.append(f"line {line_no}: prev_hash does not match the previous record")
-            if compute_hash(record.model_dump()) != record.hash:
+            if digest != record.hash:
                 errors.append(f"line {line_no}: hash does not match record contents")
             prev = record.hash
             seen_hashes.add(record.hash)

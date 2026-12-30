@@ -142,7 +142,9 @@ completion record cannot execute. A `review` command reports an interrupted tran
 stops with exit status 3. `deskflow review recover ID --reviewer NAME` completes the record once
 the audit storage works again. Only an approval or the automatic policy authorization can make an
 item executable (P5-R3): the records of a rejection never do, even if the queue file's state is
-edited. If a reconciliation settles the ledger but the queue cannot be saved, the CLI reports
+edited. An approval that the audit log shows as used or superseded is refused too (P5-R4), before
+the ledger is asked. For example, T-2007's first approval stays dead even if the fraud flag is
+later cleared. If a reconciliation settles the ledger but the queue cannot be saved, the CLI reports
 `INCOMPLETE (ledger settled, queue not saved)`, not a refusal; reconcile again with the outcome
 the ledger shows.
 
@@ -207,9 +209,10 @@ AUTO-0002's own execution key, which is refused with `IdempotencyConflict`.
   deliberate edits. The audit log is tamper-evident, not tamper-proof. The queue, the ledger
   and the audit log are separate files written one after another, never atomically together;
   an interrupted transition is detected and left unexecutable, and repair is manual.
-- The ledger and the business checks add duplicate protection when the queue file alone is
-  restored from an older copy, but a coordinated rollback of all four state files is not
-  detected.
+- An edited or older queue file alone is refused by comparing it with the audit log, and the
+  ledger and the business checks add a second layer against duplicates. That second layer covers
+  duplicates only, not a withdrawn approval. A coordinated rollback of all four state files is
+  not detected.
 - Reviewer names are self-asserted. There is no authentication or authorization. A reviewer name
   must be 1-64 printable characters after trimming. Notes and reconciliation evidence are limited
   to 1,000 characters. Longer or invalid input is refused before anything changes; it is never

@@ -89,8 +89,9 @@ def test_proceed_executes_once_with_lifecycle_and_stable_key(guard, queue, audit
         item.binding_sha256
     assert gw.calls == [execution_key(item)] == [f"AUTO-0001:{item.binding_sha256[:16]}"]
     assert [h.to_state for h in item.history] == [State.EXECUTING, State.EXECUTED]
-    tail = events(audit)[-3:]
-    assert tail == ["execution.authorized", "execution.requested", "execution.executed"]
+    tail = events(audit)[-4:]
+    assert tail == ["execution.authorized", "execution.requested", "execution.started",
+                    "execution.executed"]
 
 
 def test_rerun_of_the_same_result_never_executes_again(guard, queue, audit):

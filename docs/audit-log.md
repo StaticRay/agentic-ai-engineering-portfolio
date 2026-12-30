@@ -60,7 +60,8 @@ or write-once storage. They are out of scope for this portfolio.
   log.
 - A log that is not valid UTF-8 fails verification (`line N: not valid UTF-8 (byte offset K)`),
   reported by position only, and every reader fails closed (P5-R3). The file is never repaired,
-  truncated or deleted.
+  truncated or deleted. The same holds for a line that Python cannot process: an integer of more
+  than 4,300 digits, an unpaired surrogate or extreme nesting (P5-R4).
 - Timestamps come from the local clock and are not independently trusted.
 - With real data these records could include personal information. No encryption, access control or retention policy is implemented.
 
@@ -76,7 +77,8 @@ or write-once storage. They are out of scope for this portfolio.
 | `escalation.decision_requested`, `escalation.decided` | intent and completion of a human decision (same transition id and evidence hash) |
 | `escalation.superseded`, `escalation.blocked` | an approval or authorization was replaced or blocked |
 | `execution.authorization_requested`, `execution.authorized` | intent and completion of an automatic authorization (`AUTO-nnnn`) |
-| `execution.requested` | written before EXECUTING is persisted and the action runs |
+| `execution.requested` | written before EXECUTING is persisted; the action has not run, and may still be tried again |
+| `execution.started` | written after EXECUTING is persisted and before the action is invoked; the authorization is used (P5-R4) |
 | `execution.executed`, `execution.outcome_unknown`, `execution.execution_failed` | the action's final state |
 | `execution.reconcile_requested`, `execution.reconciled` | intent and completion of a person recording the real outcome of an uncertain execution |
 
@@ -92,5 +94,8 @@ nothing changed. A failed *completion* record means the state was saved but is i
 not executable; the CLI says so with exit status 1. `review recover` later appends the missing
 completion record, with actor `recovery:<reviewer>` and `recovered: true` in its data, and only
 when the matching intent is in the log. Execution looks up the completion record in the
-verified log and refuses an authorization without matching evidence. See
+verified log and refuses an authorization without matching evidence, or one that a record in the
+same log shows as used, superseded, blocked or contradicted. That is a comparison of two local
+files, not tamper resistance: it catches a queue file that disagrees with the log, not a
+consistent rewrite of both. See
 [Guardrail's authorization evidence](../projects/guardrail/README.md#authorization-evidence).

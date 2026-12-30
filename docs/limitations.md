@@ -48,12 +48,23 @@ Nothing in this repository claims:
   recompute them, so they are not protection against deliberate tampering. Checksums, evidence
   hashes and the audit chain are consistency mechanisms, not authenticated or tamper-proof
   storage.
-- Guardrail does not resist deliberate historical restoration of its queue file. Editing the
-  queue alone cannot turn a rejection into an approval (P5-R3), but restoring an older copy can
-  re-enable an approval that has already executed, and Guardrail alone then invokes the action a
-  second time, under the same idempotency key. DeskFlow's operation ledger and its business
-  checks block that duplicate, but DeskFlow does not resist a coordinated rollback of all its
-  persistence files (queue, ledger, store and audit log).
+- **Rollback.** Editing the queue file alone, or restoring an older copy of it alone, cannot make
+  a rejected (P5-R3), used, superseded or blocked (P5-R4) authorization executable, because the
+  audit log contradicts it. That is a comparison with the log, not general rollback resistance:
+  - Restoring the queue **and** the audit log to the same earlier moment, or rewriting the log,
+    is not detected. Guardrail alone then invokes the action again, under the same idempotency
+    key. DeskFlow's ledger and business checks still block a duplicate, but not after a
+    coordinated rollback of all four files (queue, ledger, store and audit log).
+  - A step whose own audit record could not be written leaves nothing to compare with. If
+    writing `escalation.blocked` or the completion of a rejection failed, a later edit of the
+    queue file can undo that one step.
+  - An execution interrupted under a version before P5-R4 has no `execution.started` record, so
+    an edit of its queue state is not recognised.
+  - Reconciliation does not compare the item with its logged outcome. If a finished item's queue
+    state is edited back to EXECUTING, Guardrail alone lets a person record a second,
+    contradicting outcome. Nothing runs, and the audit log keeps both records.
+- An item's subject is checked against its audit records (P5-R4), not included in the approval
+  binding or its evidence hash.
 - Guardrail does **not** provide exactly-once execution. EXECUTING is persisted before an
   approved action runs, so it is never invoked twice automatically. After a crash or an action
   error the real outcome is unknown and must be reconciled by a person, using evidence from the
@@ -76,8 +87,8 @@ Nothing in this repository claims:
   The queue and the audit log are separate local files written in sequence, not atomically. An
   interrupted transition is reported as incomplete, refused at execution and completed by hand
   with `review recover`; nothing repairs it automatically. The evidence hash is a consistency
-  check, not a signature. Each execution re-reads and verifies the whole audit log to find
-  its evidence, so the cost grows with the log; acceptable for a demo, not for a large log.
+  check, not a signature. Each decision, recovery and execution re-reads and verifies the whole
+  audit log, so the cost grows with the log; acceptable for a demo, not for a large log.
 - Historical reconciliation outcomes cannot always be reconstructed. DeskFlow's ledger keeps one
   state per business operation, so after an interrupted "failed" reconciliation and a later
   successful refund of the same order, the earlier attempt can only be finished as "succeeded"
@@ -85,6 +96,8 @@ Nothing in this repository claims:
 - A batch replay reports items as `ALREADY HANDLED` with exit status 0 even when one is missing
   its audit completion record; the record's absence shows only through `review execute`
   ([how to investigate](execution-lifecycle.md#crash-windows)).
+- State files that Python cannot process (huge integers, unpaired surrogates, extreme nesting) are
+  refused with a short error and exit status 1, and left as they are (P5-R4). Repair is manual.
 - An audit writer that fails part-way through a write refuses all further appends until the log
   is reopened and verified. A torn final record must be removed by hand. No durability is
   claimed beyond `fsync` on the local file system.
