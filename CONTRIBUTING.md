@@ -16,6 +16,8 @@ pip install -e ".[dev]"
 ```bash
 ruff check .
 pytest
+python scripts/check_links.py
+python scripts/demo_output.py --check
 python scripts/scan_sensitive.py --history
 ```
 

@@ -2,6 +2,21 @@
 
 Kept current at every milestone.
 
+## Supported installations
+
+**The first public release supports fresh demonstration installations only.** Start with an empty
+`runs/` directory, or use `--reset`.
+
+- Migration from unpublished development versions is **not supported**. Do not carry over their
+  state files: the queue, the audit log, and DeskFlow's store and ledger.
+- That includes state on which `review recover` has already been run. A development version could
+  write a recovered record that looks complete but names a subject no original record supports. The
+  current code cannot tell such a record from a genuine one, so a valid log is no guarantee that old
+  state is safe to use.
+- Notes on this page and elsewhere about older versions, older file formats and upgrading describe
+  development history. They are not a supported upgrade path. Labels such as "P5-R4" name
+  development rounds, none of which was published.
+
 ## Not implemented
 
 - Live AI provider adapters (Anthropic, OpenAI). Configuration rejects these modes.
@@ -64,7 +79,7 @@ Nothing in this repository claims:
     `escalation.created` record was lost is first described in the log when it is decided, so an
     edit before that is not recognised.
   - An execution interrupted under a version before P5-R4 has no `execution.started` record, so
-    an edit of its queue state is not recognised. Settle EXECUTING items before upgrading.
+    an edit of its queue state is not recognised.
   - Reconciliation does not compare the item with its logged outcome. If a finished item's queue
     state is edited back to EXECUTING, Guardrail alone lets a person record a second,
     contradicting outcome. Nothing runs, and the audit log keeps both records.

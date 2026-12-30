@@ -19,10 +19,10 @@ audit or a certification.
 | Deterministic demos | stdout and all state files byte-identical across clean directories | run `deskflow --fixed-clock demo --reset` twice in two directories and compare |
 | Documented demo output | [demo-output.md](demo-output.md) matches a fresh run byte for byte | `python scripts/demo_output.py --check`; also in `pytest` |
 | Offline operation | the demos run with network functions disabled | `pytest` blocks sockets for every test |
-| Documented commands | 29 commands give the expected exit status. Two exit with 1 by design: the DeskFlow reconcile that the README documents as refused, and the Guardrail reconcile syntax example, which is refused when run after the walkthrough because that item has already executed. | the commands in the READMEs and the [walkthrough](walkthrough.md) |
+| Documented commands | 27 commands (besides installation, `pytest` and the scanners) give the expected exit status. Two exit with 1 by design: the DeskFlow reconcile that the README documents as refused, and the Guardrail reconcile syntax example, which is refused when run after the walkthrough because that item has already executed. | the commands in the READMEs and the [walkthrough](walkthrough.md) |
 | Documentation links | 0 broken local links or anchors | `python scripts/check_links.py` |
 | Checkout line endings | `.gitattributes` makes every checkout use LF. A checkout with `core.autocrlf=true` (the Git for Windows default) keeps the demo output page LF, so the exact check still passes. | `pytest tests/test_repo_portability.py` |
-| Fresh-clone install | at the P3 commit: a non-editable install from a fresh clone passed the full suite, lint and every documented command | `git clone`, `pip install .`, `pytest` |
+| Fresh-clone install | at the final P5 commit: a non-editable install from a fresh clone passed the full suite, lint and every documented command, and the installed files were identical to the commit | `git clone`, `pip install .`, `pytest` |
 | Sensitive-information scans | 0 findings in the files and the full Git history, including a private term list supplied by file | `python scripts/scan_sensitive.py --history` |
 | Secret scan with gitleaks 8.30.1 (checksum-verified binary) | 0 leaks in the files and the full Git history; run during the AI-assisted reviews, not independently | `gitleaks dir .` and `gitleaks git .` (gitleaks is not part of the repository) |
 
@@ -149,6 +149,15 @@ could be executed; DeskFlow blocked it. Two public statements were wrong for tha
 recovery leave such a field out, so the item stays refused, and corrects both statements. It added 3
 removals and repeated 15 earlier ones on the recovery code and the shared gate, all detected. The
 other removals and the randomized check were not repeated.
+
+A sixth separate-session review, of P5-R6, had the same limits. It confirmed the fix and found no new
+material defect: 1,144 combinations of older and current state, lost records and queue edits gave no
+unsupported execution, and five further removals on the recovery code were all detected. It also
+showed that state already recovered by the P5-R5 development version can still carry an unsupported
+subject. No version was published, so a fresh installation cannot reach that state, and the first
+release is limited to [fresh installations](limitations.md#supported-installations). P5 was then
+closed with 713 passing tests and no open finding. The limitations that were accepted, not fixed, are
+listed in [limitations](limitations.md#by-design).
 
 The removal scripts are development tooling and are not part of the repository. The
 [case study](../case-studies/human-directed-ai-development.md) explains why these checks were required.
