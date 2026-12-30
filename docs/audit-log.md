@@ -95,8 +95,10 @@ nothing changed. A failed *completion* record means the state was saved but is i
 not executable; the CLI says so with exit status 1. `review recover` later appends the missing
 completion record, with actor `recovery:<reviewer>` and `recovered: true` in its data, and only
 when the matching intent is in the log. Its other fields are those of a normal completion record
-(P5-R5); a field that an older intent did not record and that cannot be checked is left out. Execution looks up the completion record in the
-verified log and refuses an authorization without matching evidence, or one that a record in the
+(P5-R5), with one exception: a subject or a supersession link that no earlier record of the item
+names is left out (P5-R6), because the queue file alone cannot show it. The decision's record is
+then complete, but an item whose subject is not on record still does not execute.
+Execution looks up the completion record in the verified log and refuses an authorization without matching evidence, or one that a record in the
 same log shows as used, superseded, blocked or contradicted. That is a comparison of two local
 files, not tamper resistance: it catches a queue file that disagrees with the log, not a
 consistent rewrite of both. See

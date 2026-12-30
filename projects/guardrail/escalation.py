@@ -76,7 +76,8 @@ for what reached the log. Someone who can also roll back or rewrite the log is n
 
 **Complete evidence (P5-R5, NF-16 / NF-17).** Creation, decision and authorization records all name
 the item's subject, output, binding and the item it replaces, and ``recover`` writes the same
-completion record as the normal path (``completion_data``). A supersession first records
+completion record as the normal path (``completion_data``), except for a subject or link that no
+earlier record names: that stays unknown (P5-R6, NF-22). A supersession first records
 ``escalation.supersede_requested`` for the old item. From then on that item can only be superseded
 or blocked, so a lost record of the replacement cannot bring it back. Where an older record lacks
 these fields, the gate refuses if it cannot rule out a replacement or an earlier use.
@@ -707,10 +708,10 @@ class EscalationQueue:
         transition was requested exactly as saved. Refused when the log contradicts the saved
         transition, or when it would complete an authorization that has already ended (P5-R4,
         NF-8), or when the item is no longer about what was requested (P5-R5, NF-16). The record
-        is the one the normal path writes, plus who recovered it. A reconciliation only records
-        an effect that is already settled, so a used authorization does not stop its recovery.
-        Returns the completion events written (empty when nothing was missing). Repeating it is
-        harmless.
+        is the one the normal path writes, plus who recovered it, but without a subject or link
+        that no earlier record names (P5-R6, NF-22). A reconciliation only records an effect that is
+        already settled, so a used authorization does not stop its recovery. Returns the
+        completion events written (empty when nothing was missing). Repeating it is harmless.
         """
         reviewer = checked_reviewer(reviewer)
         item = self.get(item_id)
@@ -743,13 +744,16 @@ class EscalationQueue:
         if applicable == 0:
             raise DecisionError(f"{item_id} has no transition evidence to recover (queue format "
                                 "before 4, or nothing was decided)")
+        # The evidence hash covers neither field, so a value that no record names is only what the
+        # queue file says now. Leave it out: recovery must not become the evidence for it (NF-22).
+        own = [r for r in verified_records(self.audit.path) if r.data.get("id") == item_id]
+        unrecorded = {name for name in ("subject", "supersedes")
+                      if not any(name in r.data for r in own)}
         written = []
         for evidence_type in missing:
             event = EVIDENCE_EVENTS[evidence_type][1]
-            data = completion_data(item, evidence_type)
-            if not any("supersedes" in r.data for r in verified_records(self.audit.path)
-                       if r.event in LINK_EVENTS and r.data.get("id") == item_id):
-                data.pop("supersedes", None)  # never recorded: unknown, so do not assert it
+            data = {k: v for k, v in completion_data(item, evidence_type).items()
+                    if k not in unrecorded}
             self._append(event, f"recovery:{reviewer}",
                          {**data, "recovered": True, "recovered_by": reviewer})
             written.append(event)

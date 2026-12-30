@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 
 import pytest
 from deskflow import cli
@@ -10,6 +11,7 @@ from deskflow.pipeline import run_batch
 from deskflow_helpers import R, T, counting, low_refund_case, make_desk, refund, ticket, triage
 from guardrail.engine import GuardrailInfrastructureError
 from guardrail.escalation import (
+    AuditIncompleteError,
     AuthorizationEvidenceError,
     DecisionError,
     State,
@@ -149,3 +151,48 @@ def test_a_new_ticket_can_still_reach_the_same_order(tmp_path, monkeypatch):
     first, renewed = run_batch(desk).outcomes
     assert first.status == "ALREADY HANDLED" and renewed.executed
     assert len(desk.ledger.effects()) == 1
+
+
+@pytest.mark.parametrize(("lost", "edited"), [
+    (("escalation.created", "escalation.decided"), False),
+    (("escalation.created", "escalation.decided"), True),
+    (("escalation.decided",), False),
+], ids=["no-subject-on-record", "no-subject-and-edited", "subject-on-record"])
+def test_cli_a_recovered_p5_r3_refund_is_paid_only_if_its_subject_is_on_record(
+        tmp_path, monkeypatch, capsys, lost, edited):
+    """P5-R6, NF-22: P5-R3 named the ticket only in the creation record."""
+    desk = make_desk(tmp_path, [ticket("T-2007", "C-307", "refund_request", "Broken.")],
+                     {"T-2007": {T: [triage("T-2007", "refund", "A-2007")],
+                                 R: [refund("T-2007", "A-2007", "180.00")]}})
+    original = desk.audit.append
+
+    def as_p5_r3(event, actor, data=None):
+        if event in lost:
+            raise PermissionError("injected audit failure")
+        if event.startswith("escalation.decision"):
+            data = {k: v for k, v in data.items()
+                    if k not in ("subject", "raw_sha256", "supersedes")}
+        return original(event, actor, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(desk.audit, "append", as_p5_r3)
+        run_batch(desk)
+        with suppress(AuditIncompleteError):
+            desk.queue.decide("ESC-0001", "approve", "Ops Lead")
+    if edited:
+        edit(desk, "ESC-0001", subject="T-9999")
+
+    def review(*args):
+        code = cli.main(["--workdir", str(desk.workdir), "review", *args], out=lambda _line: None)
+        return code, capsys.readouterr().err
+
+    assert review("recover", "ESC-0001", "--reviewer", "Ops Lead")[0] == 0
+    code, err = review("execute", "ESC-0001")
+    if "escalation.created" in lost:
+        assert code == 1 and "does not record its subject" in err
+        assert desk.ledger.effects() == []
+        assert desk.queue.get("ESC-0001").state is State.APPROVED
+    else:
+        assert code == 0 and len(desk.ledger.effects()) == 1
+        assert review("execute", "ESC-0001")[0] == 1 and len(desk.ledger.effects()) == 1
+    assert verify_log(desk.audit.path).ok

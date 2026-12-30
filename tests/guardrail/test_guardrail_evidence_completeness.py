@@ -10,11 +10,18 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from contextlib import suppress
 from dataclasses import replace
 
 import pytest
 from adversarial_cases import GOOD
-from guardrail.engine import GuardrailAuditError, GuardrailInfrastructureError, GuardrailQueueError
+from guardrail.contracts import OutputContract, Rule
+from guardrail.engine import (
+    Guardrail,
+    GuardrailAuditError,
+    GuardrailInfrastructureError,
+    GuardrailQueueError,
+)
 from guardrail.escalation import (
     AuditIncompleteError,
     AuthorizationEvidenceError,
@@ -22,6 +29,7 @@ from guardrail.escalation import (
     EscalationQueue,
     State,
 )
+from guardrail.policy import ToolPolicy
 from guardrail.refund_demo import AGENT
 from guardrail.review import execute_approved, execute_authorized, execute_proceed
 from guardrail_helpers import HIGH, HIGH_OUTPUT, REQUEST, client_with, escalate
@@ -31,6 +39,7 @@ from test_guardrail_authorization_lifecycle import (
     LOW,
     LOW_REQUEST,
     Gateway,
+    Payout,
     approved,
     edit,
     fail_on,
@@ -547,3 +556,145 @@ def test_a_p5_r3_approval_without_a_creation_record_is_refused_for_good(guard, q
     assert queue.recover(item_id, "Ops Lead") == []  # nothing is missing that it could write
     fresh = approved(guard, queue)
     assert execute_approved(queue, guard, fresh, HIGH, Gateway().issue).executed
+
+
+# ------------------------------------------------- P5-R6, NF-22: recovery is not evidence
+CREATED, DECIDED = "escalation.created", "escalation.decided"
+
+
+class Reviewed:
+    """A contract with one approvable output. Every subject gets the same business context."""
+
+    def __init__(self, contract, audit, queue, shipped_guard):
+        self.audit, self.queue, self.seen = audit, queue, []
+        if contract == "shipped":
+            self.guard, self.subject = shipped_guard, "T-1006"
+            self.context, self.output = HIGH, HIGH_OUTPUT
+        else:  # a supported custom contract with no rule that could notice another subject
+            self.guard, self.subject = Guardrail(
+                OutputContract(name="payout", model=Payout, rules=(), text_fields=(), version="1",
+                               risk_checks=(Rule("always", lambda v, c: "needs a person"),)),
+                ToolPolicy(name="p", version="1", grants={}), audit, escalate=queue.create), "C-1"
+            self.context, self.output = {"tier": "std"}, '{"amount": 5}'
+
+    def decided(self, decision="approve", lost=()):
+        """One decided item. ``lost`` names audit records whose write failed."""
+        with pytest.MonkeyPatch.context() as m:
+            fail_on(m, self.audit, *lost)
+            with suppress(GuardrailInfrastructureError):
+                self.guard.run(client_with(self.output), REQUEST, self.context,
+                               subject=self.subject)
+            item_id = self.queue.list()[-1].id
+            with suppress(AuditIncompleteError):
+                self.queue.decide(item_id, decision, "Jane Reviewer")
+        for event in (CREATED, DECIDED):
+            assert len(records(self.audit, event, item_id)) == (event not in lost)
+        return item_id
+
+    def execute(self, queue, guard, item_id, action, context=None):
+        def resolver(key):
+            self.seen.append(key.subject)
+            return self.context
+        return execute_approved(queue, guard, item_id, action=action, context_resolver=resolver)
+
+    def refused(self, item_id, match):
+        refused(self.queue, self.audit, self.guard, item_id, match, run=self.execute)
+        assert self.seen == []  # refused before any context is looked up
+
+    def executes_once(self, item_id):
+        gw = Gateway()
+        assert self.execute(self.queue, self.guard, item_id, gw.issue).executed
+        with pytest.raises(DecisionError):
+            self.execute(self.queue, self.guard, item_id, gw.issue)
+        assert len(gw.calls) == 1 and self.seen == [self.subject]
+
+
+@pytest.fixture(params=["shipped", "custom"])
+def reviewed(request, audit, queue, guard):
+    return Reviewed(request.param, audit, queue, guard)
+
+
+def write_as_p5_r3(monkeypatch, audit):
+    """P5-R3 named the subject and the link only in the creation record."""
+    original = audit.append
+
+    def append(event, actor, data=None):
+        data = dict(data or {})
+        if event in ("escalation.decision_requested", DECIDED):
+            data = {k: v for k, v in data.items() if k not in IDENTITY - {"binding_sha256"}}
+        return original(event, actor, data)
+
+    monkeypatch.setattr(audit, "append", append)
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["as-saved", "subject-edited"])
+def test_recovery_does_not_supply_a_subject_that_was_never_recorded(reviewed, monkeypatch, edited):
+    """Both P5-R3 records that could show the subject are lost: the item is refused for good."""
+    reviewed.decided("reject")  # another item's complete records say nothing about this one
+    with monkeypatch.context() as m:
+        write_as_p5_r3(m, reviewed.audit)
+        item_id = reviewed.decided(lost=(CREATED, DECIDED))
+    if edited:
+        edit(reviewed.queue, item_id, subject="SOMEONE-ELSE")
+    reviewed.refused(item_id, "no matching escalation.decided record")
+    assert reviewed.queue.recover(item_id, "Ops Lead") == [DECIDED]
+    (written,) = records(reviewed.audit, DECIDED, item_id)
+    item = reviewed.queue.get(item_id)
+    assert not {"subject", "supersedes"} & written.data.keys()
+    assert (written.data["raw_sha256"], written.data["binding_sha256"]) == (
+        item.raw_sha256, item.binding_sha256)
+    reviewed.refused(item_id, "does not record its subject")
+    assert reviewed.queue.recover(item_id, "Ops Lead") == []  # repeating it changes nothing
+    reviewed.refused(item_id, "does not record its subject")
+    assert reviewed.queue.get(item_id).state is State.APPROVED
+    reviewed.executes_once(reviewed.decided())  # the way on: a new request and a new review
+
+
+def test_a_recovered_p5_r3_rejection_names_no_subject_and_stays_a_rejection(reviewed, monkeypatch):
+    with monkeypatch.context() as m:
+        write_as_p5_r3(m, reviewed.audit)
+        item_id = reviewed.decided("reject", lost=(CREATED, DECIDED))
+    assert reviewed.queue.recover(item_id, "Ops Lead") == [DECIDED]
+    (written,) = records(reviewed.audit, DECIDED, item_id)
+    assert written.data["decision"] == "reject" and "subject" not in written.data
+    edit(reviewed.queue, item_id, state="APPROVED")
+    reviewed.refused(item_id, "not a human approval")
+
+
+@pytest.mark.parametrize(("version", "lost"), [
+    ("p5-r3", (DECIDED,)), ("current", (DECIDED,)), ("current", (CREATED, DECIDED)),
+], ids=["p5-r3", "current", "current-both-lost"])
+def test_recovery_still_completes_an_approval_whose_subject_is_on_record(reviewed, monkeypatch,
+                                                                         version, lost):
+    with monkeypatch.context() as m:
+        if version == "p5-r3":
+            write_as_p5_r3(m, reviewed.audit)
+        item_id = reviewed.decided(lost=lost)
+    edit(reviewed.queue, item_id, subject="SOMEONE-ELSE")  # still bound to the recorded subject
+    before = reviewed.audit.path.read_bytes()
+    with pytest.raises(DecisionError, match="its subject differs"):
+        reviewed.queue.recover(item_id, "Ops Lead")
+    assert reviewed.audit.path.read_bytes() == before
+    reviewed.refused(item_id, "no matching escalation.decided record")
+    edit(reviewed.queue, item_id, subject=reviewed.subject)
+    assert reviewed.queue.recover(item_id, "Ops Lead") == [DECIDED]
+    (written,) = records(reviewed.audit, DECIDED, item_id)
+    assert written.data["subject"] == reviewed.subject
+    reviewed.executes_once(item_id)
+
+
+def test_a_p5_r4_automatic_authorization_is_recovered_with_its_subject(guard, queue, audit,
+                                                                       monkeypatch):
+    """Automatic requests have always named the subject, so nothing is missing here."""
+    result, gw = proceed(guard), Gateway()
+    with monkeypatch.context() as m:
+        write_as_p5_r4(m, audit)
+        lose(m, audit, "execution.authorized", lambda: run_auto(queue, guard, result, gw))
+    edit(queue, "AUTO-0001", subject="T-9999")
+    with pytest.raises(DecisionError, match="its subject differs"):
+        queue.recover("AUTO-0001", "Ops Lead")
+    edit(queue, "AUTO-0001", subject="T-1001")
+    assert queue.recover("AUTO-0001", "Ops Lead") == ["execution.authorized"]
+    assert execute_authorized(queue, guard, "AUTO-0001", gw.issue, context=LOW).executed
+    run_auto(queue, guard, result, gw)
+    assert len(gw.calls) == 1

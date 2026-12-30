@@ -72,8 +72,10 @@ Nothing in this repository claims:
   records. They are not included in the approval binding or its evidence hash.
 - **Older items with incomplete records are refused, not guessed at.**
   - An item approved under a version before P5-R4 whose `escalation.created` record was lost is
-    refused for good: "the audit log does not record its subject". `review recover` finds nothing
-    to do. This turns away a genuine approval. The way on is a new review of a new request.
+    refused for good: "the audit log does not record its subject". If its decision record was lost
+    too, `review recover` can complete that record, but it leaves the subject out and the item
+    stays refused (P5-R6); otherwise recovery finds nothing to do. This turns away a genuine
+    approval. The way on is a new review of a new request.
   - An item approved under a version before P5-R5 is refused while the log cannot show whether
     another item for the same subject and output replaced it. If that other item is still PENDING,
     deciding it settles the question.

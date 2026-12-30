@@ -309,8 +309,10 @@ completion cannot be written, the new state is saved but **incomplete**: the CLI
 `INCOMPLETE (state saved, audit record missing)` with exit status 1, and the item cannot execute.
 After the audit storage is fixed, `review recover ID --reviewer NAME` appends the missing
 completion record, but only when the matching intent exists and the item still is what that intent
-describes. The record has the same content as a normal one, plus who recovered it. It never changes the queue, never
-runs an action, and does nothing on a complete item. An intent with no saved transition is
+describes. The record has the same content as a normal one, plus who recovered it. A subject or
+supersession link that no earlier record names is left out (P5-R6): recovery cannot supply evidence
+that was never recorded, so an older item without a recorded subject stays refused. It never
+changes the queue, never runs an action, and does nothing on a complete item. An intent with no saved transition is
 only an attempt: it authorizes nothing. Recovery completes the record of whatever was decided: it
 cannot turn a rejection into an approval. It refuses when the log contradicts the saved decision
 (for example an abandoned approval followed by a rejection) or shows that the authorization has
@@ -404,7 +406,9 @@ access control, retention or deletion policy. A real deployment would need data 
   action. Only the downstream system can close this gap, for example with a conditional update
   keyed on the idempotency key.
 - Automatic actions are protected per authorization. Preventing the same *business* operation
-  under a different authorization (a new output, a new approval) is the downstream system's job.
+  under a different authorization (a new output, a new approval, or the same output in a changed
+  context) is the downstream system's job. An automatic authorization is valid for one context, so
+  the same output submitted in two contexts is authorized, and can run, once in each.
   DeskFlow shows one way to do that with its operation ledger.
 - Contract and policy fingerprints identify rules, risk checks and constraints by **name**. Changing
   their code without renaming them is not detected, so the `version` must be bumped when behaviour

@@ -74,8 +74,10 @@ The queue's `state` says where an item is. The audit log is what the state is ch
 
 Execution needs "given" and none of "used" or "withdrawn". Recovery (`review recover`) may complete
 the record of a decision only under the same condition, and only for an item that still is what the
-log says it is. It writes the same record as the normal path, plus who recovered it (P5-R5). It may always complete the record of a
-reconciliation that nothing contradicts, since that describes a settled effect and enables none.
+log says it is. It writes the same record as the normal path, plus who recovered it (P5-R5),
+but leaves out a subject or link that no earlier record names (P5-R6). It may always complete
+the record of a reconciliation that nothing contradicts, since that describes a settled effect and
+enables none.
 
 ## Two layers of idempotency
 

@@ -10,12 +10,12 @@ audit or a certification.
 
 | Evidence | Result | Reproduce |
 |---|---|---|
-| Automated test suite | **697 passed**, network access blocked | `pytest` |
+| Automated test suite | **713 passed**, network access blocked | `pytest` |
 | Lint | clean | `ruff check .` |
 | Guardrail adversarial corpus | **47 cases**: 43 REJECT, 4 ESCALATE, **0 PROCEED** | `pytest tests/guardrail/test_guardrail_negative_corpus.py` |
 | DeskFlow negative fixtures | **20 cases**: 18 REJECT, 2 ESCALATE, **0 PROCEED**, 0 side effects | `pytest tests/deskflow/test_deskflow_negatives.py` |
 | P3 acceptance criteria A1–A18 | 18 of 18 passed at P3 closure | the DeskFlow and Guardrail test files named in each criterion |
-| Safeguard-removal experiments (local) | 88 distinct removals up to P5-R3, all detected; P5-R4 added 33 (all detected) and repeated 76 of the 88 (all detected). Of three further redundant checks, one removal is **not** detected (see below). P5-R5 added 23 and repeated 28 earlier ones on the changed code; all 51 are detected, 4 of them only after tests were added. At P5-R2, 78 were run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes); P5-R3 added 10 for its own fixes and repeated 38 earlier ones (see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
+| Safeguard-removal experiments (local) | 88 distinct removals up to P5-R3, all detected; P5-R4 added 33 (all detected) and repeated 76 of the 88 (all detected). Of three further redundant checks, one removal is **not** detected (see below). P5-R5 added 23 and repeated 28 earlier ones on the changed code; all 51 are detected, 4 of them only after tests were added. P5-R6 added 3 and repeated 15, all detected. At P5-R2, 78 were run as 90 experiments in overlapping sets (20 historical, 23 from P5 and P5-R1, 22 from a separate-session review and 25 for the P5-R2 fixes); P5-R3 added 10 for its own fixes and repeated 38 earlier ones (see below) | **not reproducible from this repository**: the removal scripts are not distributed. The tests that detect each removal are in the suite. |
 | Deterministic demos | stdout and all state files byte-identical across clean directories | run `deskflow --fixed-clock demo --reset` twice in two directories and compare |
 | Documented demo output | [demo-output.md](demo-output.md) matches a fresh run byte for byte | `python scripts/demo_output.py --check`; also in `pytest` |
 | Offline operation | the demos run with network functions disabled | `pytest` blocks sockets for every test |
@@ -140,6 +140,15 @@ detected. The other earlier removals were not repeated. The randomized check was
 compares against what really happened, not against the log, includes recovered records and edited
 supersession links, and starts half of its runs with an interrupted supersession. It is also not
 distributed. It covers Guardrail only, not DeskFlow's ledger, and it is a finite sample, not a proof.
+
+A fifth separate-session review, of P5-R5, had the same limits. It confirmed the P5-R5 fixes and
+found one regression in them. For an item approved before P5-R4 whose creation and decision records
+were both lost, `review recover` copied the subject from the queue file into the log, and execution
+then accepted it as evidence. With a contract that does not check its subject, an edited subject
+could be executed; DeskFlow blocked it. Two public statements were wrong for that case. P5-R6 makes
+recovery leave such a field out, so the item stays refused, and corrects both statements. It added 3
+removals and repeated 15 earlier ones on the recovery code and the shared gate, all detected. The
+other removals and the randomized check were not repeated.
 
 The removal scripts are development tooling and are not part of the repository. The
 [case study](../case-studies/human-directed-ai-development.md) explains why these checks were required.
